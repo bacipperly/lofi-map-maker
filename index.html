@@ -1183,6 +1183,8 @@ const TERRAIN_BY = {}; TERRAIN.forEach((b, i) => { b.idx = i + 1; TERRAIN_BY[b.i
 const PATHS = [
   { kind:'path', id:'river',  name:'River',      color:'river',  w:2, round:1, back:1, keep:() => true },
   { kind:'path', id:'wriver', name:'Wide river', color:'river',  w:4, round:1, back:1, keep:() => true },
+  { kind:'path', id:'canal',  name:'Canal',      color:'canal',  w:4, back:1, keep:(c, a) => c === 1 || c === 2 || a % 4 === 0 },
+  { kind:'path', id:'aqueduct', name:'Aqueduct', color:'aqueduct', w:4, back:1, keep:(c, a) => (c === 1 || c === 2) ? a % 4 !== 0 : a % 4 === 0 },
   { kind:'path', id:'road',   name:'Road',       color:'road',   w:2, round:1, back:1, keep:() => true },
   { kind:'path', id:'trail',  name:'Trail',      color:'trail',  w:2, back:1, keep:(c, a) => a === 0 || a === 3 || a === 4 || a === 7 },
   { kind:'path', id:'rail',   name:'Railway',    color:'rail',   w:4, back:1, keep:(c, a) => c === 0 || c === 3 || a === 1 || a === 5 },
@@ -1302,7 +1304,7 @@ function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { tr
 
 /* ---------------- UI state ---------------- */
 let tool = 'draw', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
-const TH = () => map._merged || (map._merged = Object.assign({}, THEMES[map.theme] || THEMES.haunt, map.custom || {}));
+const TH = () => map._merged || (map._merged = (t => { if (!t.canal) t.canal = t.river; if (!t.aqueduct) t.aqueduct = t.wall || t.ink; return t; })(Object.assign({}, THEMES[map.theme] || THEMES.haunt, map.custom || {})));
 function addTint(hex) {
   let i = map.tints.indexOf(hex);
   if (i > 0) return i;
@@ -1790,7 +1792,7 @@ const COLOR_GROUPS = [
     ['jungle','Jungle'],['acacia','Savanna trees'],['deadtree','Dead wood'],['grass','Grass'],['swamp','Swamp'],['desert','Desert'],['cactus','Cactus'],['mesa','Badlands'],['salt','Salt flats'],['ice','Ice'],['water','Water'],['lava','Lava'],
     ['field','Crops'],['fence','Fences'],['mushroom','Mushroom'],['stem','Stems'],['flower','Flowers']]],
   ['Settlements', [['building','Buildings'],['roof','Roofs'],['grave','Graves'],['ruin','Ruins']]],
-  ['Roads & rivers', [['road','Road'],['trail','Trail'],['river','River'],['wall','Wall'],['rail','Railway'],['border','Border'],['tunnel','Tunnel'],['searoute','Sea route']]],
+  ['Roads & rivers', [['road','Road'],['trail','Trail'],['river','River'],['canal','Canal'],['aqueduct','Aqueduct'],['wall','Wall'],['rail','Railway'],['border','Border'],['tunnel','Tunnel'],['searoute','Sea route']]],
   ['Markers', [['star','Stars'],['danger','Danger'],['heart','Hearts'],['gold','Gold'],['magic','Magic']]],
 ];
 const hex6 = c => /^#[0-9a-f]{3}$/i.test(c) ? '#' + [...c.slice(1)].map(h => h + h).join('') : c;
@@ -2071,7 +2073,7 @@ $('#editGlyphBtn').onclick = () => openEditor(cur);
 const GEN_GROUPS = [
   ['Land', [['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland']]],
   ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves']]],
-  ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['sea', 'Sea routes & boats'], ['poi', 'Landmarks (mine, dragon, inn, skulls…)']]],
+  ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['canals', 'Canals & aqueducts'], ['sea', 'Sea routes & boats'], ['poi', 'Landmarks (mine, dragon, inn, skulls…)']]],
   ['Map dressing', [['compass', 'Compass'], ['title', 'Title label']]],
 ];
 const GEN_OPTS = GEN_GROUPS.flatMap(g => g[1]);
@@ -2258,6 +2260,139 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   const vill = sites.filter(([, k]) => k !== 'hamlet').slice(0, 10).map(([i]) => i);
   if (!vill.length && sites.length) vill.push(sites[0][0]);
 
+  // canals: dug by nations that have lasted, only through flat lowland (locks can't climb hills),
+  // and only where a short cut saves a lot:
+  //  - supply canals bring water to an inland city from the nearest river, lake or sea
+  //  - link canals join two river systems (rivers with different mouths) inside one nation
+  //  - a ship canal cuts a narrow neck of land where sailing round is far longer
+  const canals = [];
+  if (o.canals && o.settle) {
+    const living = civ.nations.filter(nt => nt.alive && civ.years > 0);
+    const ruled = j => civ.owner[j] >= 0 && civ.nations[civ.owner[j]].alive;
+    const isWater = j => !land[j] || m.paths.river[j] || m.paths.wriver[j];
+    const flatMax = cs.hillLine * 0.75;
+    const digCost = (p, j) => (!land[j] || m.paths.river[j] || m.paths.wriver[j] || LK[j] === 2 || H[j] > flatMax || reserved(...xy(j)))
+      ? Infinity : 1 + Math.abs(H[j] - H[p]) / 25;
+    // cheapest straight-ish dig from any start cell through dry flat land to a water cell that goal() accepts
+    function dig(starts, goal, maxLen) {
+      const dist = new Float64Array(n * 4).fill(Infinity), prev = new Int32Array(n * 4).fill(-1), steps = new Uint16Array(n * 4), hp = [];
+      const push = (c, st) => { hp.push([c, st]); let k = hp.length - 1; while (k > 0) { const pk = (k - 1) >> 1; if (hp[pk][0] <= hp[k][0]) break; [hp[pk], hp[k]] = [hp[k], hp[pk]]; k = pk; } };
+      const pop = () => { const top = hp[0], last = hp.pop(); if (hp.length) { hp[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let sm = k; if (l < hp.length && hp[l][0] < hp[sm][0]) sm = l; if (r < hp.length && hp[r][0] < hp[sm][0]) sm = r; if (sm === k) break; [hp[sm], hp[k]] = [hp[k], hp[sm]]; k = sm; } } return top; };
+      const start = new Set(starts); let end = -1;
+      for (const a of starts) for (let d = 0; d < 4; d++) { dist[a * 4 + d] = 0; push(0, a * 4 + d); }
+      while (hp.length) {
+        const [c, st] = pop(); if (c > dist[st]) continue;
+        const i = st >> 2, d = st & 3;
+        if (!start.has(i) && isWater(i)) { if (goal(i, steps[st])) { end = st; break; } continue; }
+        if (steps[st] >= maxLen) continue;
+        const x = i % cols, y = (i / cols) | 0;
+        for (let nd = 0; nd < 4; nd++) {
+          const X = x + D4[nd][0], Y = y + D4[nd][1]; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+          const j = Y * cols + X; if (start.has(j)) continue;
+          const cc = isWater(j) ? 1 : digCost(i, j); if (cc === Infinity) continue;
+          const nc = c + cc + (nd !== d && !start.has(i) ? 1.5 : 0), ns = j * 4 + nd;
+          if (nc < dist[ns]) { dist[ns] = nc; prev[ns] = st; steps[ns] = steps[st] + 1; push(nc, ns); }
+        }
+      }
+      if (end < 0) return null;
+      const path = []; for (let st = end; ; st = prev[st]) { path.push(st >> 2); if (prev[st] < 0) break; }
+      return path.reverse();
+    }
+    const used = new Uint8Array(n);
+    const accept = (path, kind) => {
+      if (!path || path.length < 3) return false;
+      const dry = path.filter(j => land[j] && !isWater(j));
+      if (dry.length < 2 || dry.some(j => used[j]) || dry.filter(ruled).length < dry.length * 0.6) return false;
+      for (let k = 0; k + 1 < path.length; k++) connect('canal', xy(path[k]), xy(path[k + 1]));
+      for (const j of dry) { used[j] = 1; const tv = m.terr[j]; if (tv && !['city', 'village', 'tents'].includes(TERRAIN[tv - 1].id)) m.terr[j] = 0; }
+      canals.push({ kind, cells: dry.length }); return true;
+    };
+    if (living.length) {
+      // supply canal: the biggest truly inland city or capital of a living nation, nearest water within 8 cells
+      let supply = 0;
+      const bigSites = sites.filter(([i, k]) => k === 'city' || capitals.has(i)).map(([i]) => i);
+      for (const i of bigSites) {
+        if (supply >= 1 || !ruled(i) || W.distWater[i] < 3) continue;
+        const [x, y] = xy(i);
+        if (D4.some(([dx, dy]) => { const X = x + dx, Y = y + dy; return X >= 0 && Y >= 0 && X < cols && Y < rows && isWater(Y * cols + X); })) continue;
+        if (accept(dig([i], () => true, 8), 'supply')) supply++;
+      }
+      // link canal: river cells grouped by mouth; join the two nearest systems inside a nation
+      const mouth = new Int32Array(n).fill(-1);
+      const mouthOf = i => { if (mouth[i] >= 0) return mouth[i]; const trail = []; let c = i; while (c >= 0 && (m.paths.river[c] || m.paths.wriver[c]) && mouth[c] < 0 && trail.length < 600) { trail.push(c); c = W.drain[c]; } const r = c >= 0 && mouth[c] >= 0 ? mouth[c] : (c < 0 ? trail[trail.length - 1] : c); for (const t of trail) mouth[t] = r; return r; };
+      let best = null;
+      for (const nt of living) {
+        const rv = []; for (let i = 0; i < n; i++) if ((m.paths.river[i] || m.paths.wriver[i]) && civ.owner[i] === nt.id) rv.push(i);
+        const groups = new Map(); for (const i of rv) { const k = mouthOf(i); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+        const keys = [...groups.keys()]; if (keys.length < 2) continue;
+        for (const ka of keys) {
+          const path = dig(groups.get(ka), j => (m.paths.river[j] || m.paths.wriver[j]) && mouthOf(j) !== ka && civ.owner[j] === nt.id, 10);
+          if (path && (!best || path.length < best.length)) best = path;
+        }
+      }
+      accept(best, 'link');
+      // ship canal: from sea along a nation's coast to another sea cell at least ~4× farther by water
+      const coastSea = [];
+      for (let i = 0; i < n; i++) {
+        if (land[i] || LK[i] === 1 || reserved(...xy(i))) continue;
+        const [x, y] = xy(i);
+        if (D4.some(([dx, dy]) => { const X = x + dx, Y = y + dy; return X >= 0 && Y >= 0 && X < cols && Y < rows && ruled(Y * cols + X); })) coastSea.push(i);
+      }
+      let ship = null, gain = 0;
+      for (let k = 0; k < coastSea.length; k += Math.max(1, Math.floor(coastSea.length / 40))) {
+        const s0 = coastSea[k], sd = new Int32Array(n).fill(-1), q = [s0]; sd[s0] = 0;
+        for (let h = 0; h < q.length; h++) { const c = q[h], x = c % cols, y = (c / cols) | 0; for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (!land[j] && LK[j] !== 1 && sd[j] < 0) { sd[j] = sd[c] + 1; q.push(j); } } }
+        const path = dig([s0], (j, st) => !land[j] && LK[j] !== 1 && sd[j] >= 4 * st + 12, 7);
+        if (path) { const e = path[path.length - 1], g = sd[e] - path.length; if (g > gain) { gain = g; ship = path; } }
+      }
+      accept(ship, 'ship');
+
+      // aqueduct: a big city of a long-lived nation, off the water's edge, brings clean water by gravity
+      // from higher ground: a spring, river, lake or hill stream at least 10 m above it (driest first).
+      // Unlike a canal it may cross valleys and rough ground on arches, but not the highest peaks.
+      const old = nt => nt.alive && (civ.years / 50 - nt.born) >= 15;
+      const dryCities = sites.filter(([i, k]) => (k === 'city' || capitals.has(i)) && civ.owner[i] >= 0 && old(civ.nations[civ.owner[i]])
+        && W.distWater[i] >= 2 && !m.paths.canal[i]).map(([i]) => i).sort((a, b) => civ.W[a] - civ.W[b]);
+      const springAt = new Set(m.markers.filter(k => k.id === 'spring').map(k => k.y * cols + k.x));
+      const lf = []; for (let i = 0; i < n; i++) if (land[i]) lf.push(W.flow[i]); lf.sort((a, b) => a - b);
+      const streamCut = lf[Math.floor(lf.length * 0.85)] || Infinity;      // hill streams: the wettest 15% of land
+      const named = j => springAt.has(j) || m.paths.river[j] || m.paths.wriver[j] || LK[j] === 1;
+      for (const c0 of dryCities.slice(0, 3)) {
+        const top = H[c0] + 10, isSrc = j => (named(j) || (land[j] && H[j] > cs.hillLine * 0.5 && W.flow[j] >= streamCut)) && (LK[j] === 1 ? W.fillM[j] : H[j]) >= top;
+        const dist = new Float64Array(n * 4).fill(Infinity), prev = new Int32Array(n * 4).fill(-1), steps = new Uint16Array(n * 4), hp = [];
+        const push = (c, st) => { hp.push([c, st]); let k = hp.length - 1; while (k > 0) { const pk = (k - 1) >> 1; if (hp[pk][0] <= hp[k][0]) break; [hp[pk], hp[k]] = [hp[k], hp[pk]]; k = pk; } };
+        const pop = () => { const t = hp[0], last = hp.pop(); if (hp.length) { hp[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let sm = k; if (l < hp.length && hp[l][0] < hp[sm][0]) sm = l; if (r < hp.length && hp[r][0] < hp[sm][0]) sm = r; if (sm === k) break; [hp[sm], hp[k]] = [hp[k], hp[sm]]; k = sm; } } return t; };
+        for (let d = 0; d < 4; d++) { dist[c0 * 4 + d] = 0; push(0, c0 * 4 + d); }
+        let end = -1;
+        while (hp.length) {
+          const [c, st] = pop(); if (c > dist[st]) continue;
+          const i = st >> 2, d = st & 3;
+          if (i !== c0 && isSrc(i)) { end = st; break; }
+          if (steps[st] >= 14) continue;
+          const x = i % cols, y = (i / cols) | 0;
+          for (let nd = 0; nd < 4; nd++) {
+            const X = x + D4[nd][0], Y = y + D4[nd][1]; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+            const j = Y * cols + X;
+            if (!isSrc(j) && (!land[j] || H[j] > cs.peakLine || m.paths.canal[j] || m.paths.aqueduct[j] || reserved(X, Y))) continue;
+            const cc = 1 + (m.paths.river[j] || m.paths.wriver[j] ? 2 : 0) + (H[j] > cs.hillLine ? 1 : 0);
+            const nc = c + cc + (nd !== d && i !== c0 ? 1.5 : 0), ns = j * 4 + nd;
+            if (nc < dist[ns]) { dist[ns] = nc; prev[ns] = st; steps[ns] = steps[st] + 1; push(nc, ns); }
+          }
+        }
+        if (end < 0) continue;
+        const path = []; for (let st = end; ; st = prev[st]) { path.push(st >> 2); if (prev[st] < 0) break; }
+        if (path.length < 4) continue;
+        for (let k = 0; k + 1 < path.length; k++) connect('aqueduct', xy(path[k]), xy(path[k + 1]));
+        for (const j of path) { const tv = m.terr[j]; if (land[j] && tv && !['city', 'village', 'tents', 'snow', 'ice'].includes(TERRAIN[tv - 1].id)) m.terr[j] = 0; }
+        const src = path[0];                                              // the route is traced back from the source
+        if (!named(src) && !m.markers.some(k => Math.abs(k.x - src % cols) < 2 && Math.abs(k.y - ((src / cols) | 0)) < 2)) m.markers.push({ id: 'spring', x: src % cols, y: (src / cols) | 0, t: 0 });
+        canals.push({ kind: 'aqueduct', cells: path.length - 1 });
+        break;                                                            // one per map: a rare, prized work
+      }
+    }
+  }
+  civ.canals = canals;
+
   // terrain-aware road routing (see lay/route): flat is cheap, forest/swamp/mountains dear,
   // rivers need bridges, existing roads are reused, turns cost extra
   const wobble = new Float32Array(n).map(() => R());
@@ -2271,7 +2406,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     if (type === 'trail' && m.paths.trail[j]) return 0.35;
     let c = 1 + wobble[j] * 0.6;
     const tv = m.terr[j]; if (tv) c += tcost[TERRAIN[tv - 1].id] || 0;
-    if (m.paths.river[j] || m.paths.wriver[j]) c += 4;
+    if (m.paths.river[j] || m.paths.wriver[j] || m.paths.canal[j]) c += 4;
     return c;
   };
   function route(a, b, type) {
@@ -2330,7 +2465,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     }
   }
   if (o.settle) {
-    const paint = (j, id, p) => { if (land[j] && !m.paths.road[j] && !m.paths.trail[j] && !m.paths.tunnel[j] && R() < p) { const b = TERRAIN_BY[id]; m.terr[j] = b.idx; m.vari[j] = pickVariant(b, R); } };
+    const paint = (j, id, p) => { if (land[j] && !m.paths.road[j] && !m.paths.trail[j] && !m.paths.tunnel[j] && !m.paths.canal[j] && !m.paths.aqueduct[j] && R() < p) { const b = TERRAIN_BY[id]; m.terr[j] = b.idx; m.vari[j] = pickVariant(b, R); } };
     for (const [i, kind] of sites) {
       const [x, y] = xy(i);
       if (kind === 'city') { for (const [X, Y] of footprint(x, y, 5)) paint(Y * cols + X, 'village', 0.3); for (const [X, Y] of footprint(x, y, 3)) paint(Y * cols + X, 'city', 0.75); }
@@ -2480,6 +2615,7 @@ function civReport() {
   const rose = c.nations.length, fell = c.nations.filter(nt => !nt.alive).length, k = v => v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : Math.round(v / 1000) + 'k';
   const theory = climate.civTemp === 'off' ? 'temperature off' : 'peak ' + c.peak + ' °C';
   let t = `<b>History</b> · ${c.years.toLocaleString()} years, ${theory}: ${rose} nation${rose === 1 ? '' : 's'} rose${fell ? ', ' + fell + ' fell' : ''}. ${k(c.pop)} people live at an average ${c.popTemp.toFixed(1)} °C (land average ${c.landTemp.toFixed(1)} °C).`;
+  if (c.canals && c.canals.length) { const ks = { supply: 'supply canal', link: 'river-link canal', ship: 'ship canal', aqueduct: 'aqueduct' }; t += ` Built: ${c.canals.map(k => ks[k.kind]).join(', ')}.`; }
   if (c.baseline) t += ` <b>Baseline</b> with temperature off: people average ${c.baseline.popTemp.toFixed(1)} °C, ${c.baseline.nations} nation${c.baseline.nations === 1 ? '' : 's'}. ${Math.abs(c.popTemp - c.baseline.popTemp) < 0.5 ? 'Temperature adds little here.' : 'The temperature band is shaping where people live.'}`;
   el.innerHTML = t;
 }
