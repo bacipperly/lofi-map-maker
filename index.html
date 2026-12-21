@@ -97,6 +97,9 @@ summary button{padding:1px 6px;font-size:10px}
 #genChecks label{display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer}
 #genChecks label input{accent-color:var(--acc)}
 #genChecks .gc-g{margin-bottom:6px}
+#civReport{font-size:10.5px;line-height:1.45;color:#bbb;border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
+#civReport:empty{display:none}
+#civReport b{color:var(--acc);font-weight:normal}
 #genChecks .gc-h{font-size:10.5px;color:var(--acc);margin:6px 0 1px;opacity:.85}
 #genChecks .gc-g label{padding-left:2px}
 .gp-f{display:flex;gap:5px;margin-top:9px;border-top:1px solid var(--line);padding-top:9px}
@@ -124,7 +127,11 @@ summary button{padding:1px 6px;font-size:10px}
   <button id="gridBtn" class="on" title="Toggle grid (H)">Grid</button>
   <select id="viewLayer" title="Climate view: see the data behind the last generated map">
     <option value="">View: Map</option><option value="biomes">View: Biomes</option><option value="elevation">View: Elevation</option>
-    <option value="temperature">View: Temperature</option><option value="moisture">View: Moisture</option><option value="flow">View: Water flow</option></select>
+    <option value="temperature">View: Temperature</option><option value="moisture">View: Moisture</option><option value="flow">View: Water flow</option>
+    <optgroup label="Civilization"><option value="civH">View: Habitability (H)</option><option value="civT">View: Temperature fit (T)</option>
+    <option value="civW">View: Water (W)</option><option value="civB">View: Biome (B)</option><option value="civBand">View: Temperature band</option>
+    <option value="civF">View: Travel cost</option><option value="civA">View: Arrival time</option><option value="civP">View: Population</option>
+    <option value="civN">View: Nations</option></optgroup></select>
   <span class="sep"></span>
   <span class="genwrap">
     <button id="gen" title="Replace the map with a random island">✦ Generate island</button><button id="genOptsBtn" title="Choose what the generator adds">▾</button>
@@ -135,6 +142,7 @@ summary button{padding:1px 6px;font-size:10px}
       <div class="cl-row seedrow"><input type="text" id="climSeed" spellcheck="false" title="Same seed + same settings = same world"><button id="climDice" title="New random seed">🎲</button>
         <label title="Keep this seed: Generate and every setting change rebuild the same world"><input type="checkbox" id="climLock"> Lock</label></div>
       <div id="climateBox"></div>
+      <div id="civReport" title="Result of the last history simulation"></div>
       <div class="gp-f"><button id="genAll">All</button><button id="genNone">Land only</button><button id="climReset" title="Climate settings back to defaults">Reset climate</button><button id="genGo" class="primary">✦ Generate</button></div>
     </div>
   </span>
@@ -295,7 +303,24 @@ HAUNT</textarea>
     alpineLine: 1500,           // metres: alpine mountains above this
     peakLine: 2300,             // metres: bare peaks above this
     tempBands: [-6, 2, 11, 19],          // °C: polar | subpolar | cool | warm | hot
-    moistBands: [0.18, 0.36, 0.58, 0.78] // 0..1: arid | semi-arid | moderate | humid | wet
+    moistBands: [0.18, 0.36, 0.58, 0.78], // 0..1: arid | semi-arid | moderate | humid | wet
+
+    // civilization (CivSim; see civilization-climate-sim-spec.md)
+    civTemp: 'theory',          // 'theory' (peak 17.5 °C) | 'biological' (21 °C) | 'custom' | 'off' (baseline)
+    civPeak: 17.5,              // °C, used when civTemp is 'custom'
+    civSigma: 3.5,              // °C width of the temperature band
+    civTempWeight: 0.75,        // 1 = strict spec (T multiplies straight in); lower = cold/hot lands still livable
+    civRiverKm: 25,             // km a major river keeps dry land farmable
+    civConnect: 1,              // weight of contact/trade in tech growth (0 = population only)
+    civMismatch: 1,             // how hard nations find expanding into a different climate
+    civAges: 60,                // ticks of 50 years
+    civCellKm: 15,              // km per map cell
+    civPMin: 250, civPOpt: 800, // mm/yr: too dry to farm | enough rain
+    civRiverOrder: 2,           // Strahler order that counts as a major river
+    civEmerge: 150,             // thousand people a region needs before a nation can form
+    civEmergeTech: 1,           // tech level a region needs before a nation can form
+    civRegionH: 0.4,            // habitability that counts as a heartland region
+    civSea: 3                   // cost to cross a shallow-sea cell (open ocean is impassable)
   };
 
   /* ------------------------------------------------------------------ biomes
@@ -668,6 +693,7 @@ HAUNT</textarea>
     if (layer === 'elevation') return w.land[i] ? ramp(ELEV, w.heightM[i]) : ramp(SEA, w.heightM[i]);
     if (layer === 'temperature') { const c = ramp(TEMP, w.temp[i]); return w.land[i] ? c : c.map(v => Math.round(v * 0.55)); }
     if (layer === 'moisture') return w.land[i] ? ramp(MOIST, w.moist[i]) : [16, 32, 44];
+    if (layer.startsWith('civ')) return root.CivSim.color(w, layer, i);
     if (layer === 'flow') {
       if (!w.land[i]) return [14, 22, 34];
       if (w.lake[i] === 1) return [70, 150, 230];
@@ -679,6 +705,231 @@ HAUNT</textarea>
   }
 
   root.WorldGen = { DEFAULTS, BIOMES, TABLE, generate, overlayColor, rng, latTemp };
+})(window);
+
+/* =====================================================================
+   CivSim: where people settle and nations rise (adapted from
+   civilization-climate-sim-spec.md for generated worlds)
+   ---------------------------------------------------------------------
+   Habitability  H = T × W × B   (multiplicative: a zero anywhere is unlivable)
+     T  temperature fit: Gaussian around a peak (theory 17.5 °C, biological 21 °C, or off = 1)
+     W  water: max(rain score, major-river/lake score) so a big river overrides a desert (Nile)
+     B  biome modifier from a Köppen-like group, less at great altitude
+   Friction F: cost to cross a cell (rivers and coasts fast, desert, jungle, mountains, ice slow)
+   Arrival A: cost-distance from the first landing; land stays empty until the front reaches it
+   Each tick (50 years): logistic growth with capacity K = H·area·kBase·(1 + tech), migration toward
+   better or less crowded land, tech per region from population and contact (gravity connectivity),
+   nations emerge where a region is populous and advanced, expand by annexing cells (harder across
+   rough land and into a different climate), contest borders, and collapse when they fall too low.
+   Deterministic: same world + settings = same history.
+   ===================================================================== */
+(function (root) {
+  const BIOMES = root.WorldGen.BIOMES;
+  const B_OF = { Af: 0.3, Am: 0.6, Aw: 0.8, BW: 0.2, BS: 0.6, C: 1.0, D: 0.7, E: 0.05 };
+  const F_OF = { Af: 5, Am: 3, Aw: 1.3, BW: 4, BS: 1, C: 1, D: 1.2, E: 8 };
+  const PRECIP_MM = 12000;              // calibration: model precipitation units → mm per year
+  const KBASE = 30, GROW = 0.1, MIGRATE = 0.05, TECH_RATE = 0.006, GRAVITY = 1.5;
+
+  function koppen(id, t) {
+    switch (id) {
+      case 'tropRain': return 'Af';
+      case 'tropSeason': return 'Am';
+      case 'savanna': return 'Aw';
+      case 'desert': case 'badlands': case 'coldDesert': return 'BW';
+      case 'shrubland': return 'BS';
+      case 'taiga': return 'D';
+      case 'tundra': case 'glacier': case 'polarDesert': case 'peaks': return 'E';
+      case 'alpine': return t > 0 ? 'D' : 'E';
+      default: return t < -2 ? 'E' : t < 6 ? 'D' : 'C';             // grassland, forests, hills, wetland, beach
+    }
+  }
+  function heap() {
+    const v = [], k = [];
+    return {
+      get size() { return v.length; },
+      push(c, i) { v.push(c); k.push(i); let a = v.length - 1; while (a > 0) { const p = (a - 1) >> 1; if (v[p] <= v[a]) break; [v[p], v[a]] = [v[a], v[p]]; [k[p], k[a]] = [k[a], k[p]]; a = p; } },
+      pop() { const c = v[0], i = k[0], lc = v.pop(), li = k.pop(); if (v.length) { v[0] = lc; k[0] = li; let a = 0; for (;;) { const l = 2 * a + 1, r = l + 1; let m = a; if (l < v.length && v[l] < v[m]) m = l; if (r < v.length && v[r] < v[m]) m = r; if (m === a) break; [v[m], v[a]] = [v[a], v[m]]; [k[m], k[a]] = [k[a], k[m]]; a = m; } } return [c, i]; }
+    };
+  }
+
+  // w: world from WorldGen; o: { order: Uint8Array Strahler order of river cells, lake: Uint8Array (1 lake, 2 salt) }
+  function run(w, o, s) {
+    const { cols, rows } = w, n = cols * rows, D4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const lake = o.lake, order = o.order;
+    const dry = i => w.land[i] && lake[i] !== 1;
+    const km = s.civCellKm, area = km * km;
+    const peak = s.civTemp === 'biological' ? 21 : s.civTemp === 'custom' ? s.civPeak : 17.5, sig = s.civSigma;
+
+    // --- water: distance (km) to a major river or a freshwater lake
+    const wd = new Float32Array(n).fill(Infinity), q = [];
+    for (let i = 0; i < n; i++) if (w.land[i] && ((order[i] >= s.civRiverOrder) || lake[i] === 1)) { wd[i] = 0; q.push(i); }
+    for (let h = 0; h < q.length; h++) {
+      const c = q[h], x = c % cols, y = (c / cols) | 0;
+      for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (w.land[j] && wd[j] === Infinity) { wd[j] = wd[c] + km; q.push(j); } }
+    }
+
+    // --- static layers
+    const T = new Float32Array(n), Wt = new Float32Array(n), B = new Float32Array(n), H = new Float32Array(n), F = new Float32Array(n).fill(Infinity);
+    const kop = new Array(n);
+    for (let i = 0; i < n; i++) {
+      if (!w.land[i]) { if (w.distLand[i] <= 3) F[i] = s.civSea; continue; }
+      if (lake[i] === 1) { F[i] = 1.5; continue; }                 // boats on the lake
+      const t = w.temp[i], id = BIOMES[w.biome[i]].id, kg = kop[i] = koppen(id, t);
+      const fit = Math.exp(-((t - peak) ** 2) / (2 * sig * sig));
+      T[i] = s.civTemp === 'off' ? 1 : 1 - s.civTempWeight * (1 - fit);   // weight 1 = strict spec
+      const mm = w.precip[i] * PRECIP_MM;
+      const ps = Math.min(1, Math.max(0, (mm - s.civPMin) / Math.max(1, s.civPOpt - s.civPMin)));
+      const rs = wd[i] < Infinity ? Math.exp(-wd[i] / s.civRiverKm) : 0;
+      Wt[i] = Math.max(ps, rs);
+      B[i] = B_OF[kg] * (1 - Math.min(0.7, Math.max(0, (w.heightM[i] - 3000) / 2000)));
+      if (lake[i] === 2) B[i] *= 0.3;                               // salt pans grow nothing
+      H[i] = T[i] * Wt[i] * B[i];
+      let f = F_OF[kg];
+      if (w.heightM[i] > s.alpineLine) f = 6;
+      if (w.distWater[i] <= 1) f = Math.min(f, 0.7);                // coast
+      if (order[i] >= s.civRiverOrder) f = 0.5;                     // travel along big rivers
+      F[i] = f;
+    }
+
+    // --- regions: connected land with H above the threshold
+    const region = new Int16Array(n).fill(-1), regs = [];
+    for (let i = 0; i < n; i++) {
+      if (region[i] >= 0 || !dry(i) || H[i] <= s.civRegionH) continue;
+      const id = regs.length, cells = [i]; region[i] = id;
+      for (let h = 0; h < cells.length; h++) {
+        const c = cells[h], x = c % cols, y = (c / cols) | 0;
+        for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (region[j] < 0 && dry(j) && H[j] > s.civRegionH) { region[j] = id; cells.push(j); } }
+      }
+      let core = cells[0]; for (const c of cells) if (H[c] > H[core]) core = c;
+      regs.push({ cells, core });
+    }
+    for (const r of regs) if (r.cells.length < 3) for (const c of r.cells) region[c] = -1;
+    const live = regs.map(r => r.cells.length >= 3);
+
+    // --- cost-distance (Dijkstra on F)
+    function costFrom(src) {
+      const d = new Float64Array(n).fill(Infinity), hp = heap(); d[src] = 0; hp.push(0, src);
+      while (hp.size) {
+        const [c, i] = hp.pop(); if (c > d[i]) continue;
+        const x = i % cols, y = (i / cols) | 0;
+        for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (F[j] === Infinity) continue; const nc = c + (F[i] + F[j]) / 2; if (nc < d[j]) { d[j] = nc; hp.push(nc, j); } }
+      }
+      return d;
+    }
+    // first landing: the most habitable stretch of coast
+    let seed = -1;
+    for (let i = 0; i < n; i++) if (dry(i) && w.distWater[i] === 1 && (seed < 0 || H[i] > H[seed])) seed = i;
+    if (seed < 0) for (let i = 0; i < n; i++) if (dry(i) && (seed < 0 || H[i] > H[seed])) seed = i;
+    const A = seed >= 0 ? costFrom(seed) : new Float64Array(n).fill(Infinity);
+    let aMax = 0; for (let i = 0; i < n; i++) if (dry(i) && A[i] < Infinity && A[i] > aMax) aMax = A[i];
+    // region-to-region travel cost, for connectivity
+    const rc = regs.map((r, a) => live[a] ? costFrom(r.core) : null);
+    const regCost = (a, b) => rc[a] ? rc[a][regs[b].core] : Infinity;
+
+    // --- history
+    const P = new Float64Array(n), owner = new Int16Array(n).fill(-1), tech = new Float64Array(regs.length);
+    const nations = [], ages = Math.round(s.civAges);
+    const emergePop = s.civEmerge * 1000, annexNeed = emergePop * 0.06;
+    if (seed >= 0) P[seed] = 200;
+    const techOf = i => { const o2 = owner[i]; if (o2 >= 0) return nations[o2].tech; return region[i] >= 0 ? tech[region[i]] : 0; };
+    const dist = (a, b) => Math.hypot(a % cols - b % cols, ((a / cols) | 0) - ((b / cols) | 0));
+    // growth + migration for one tick: capacity K = H·area·kBase·(1 + tech), logistic growth,
+    // people drift toward better or less crowded land the front has reached
+    function grow(kBase, rate, front) {
+      const dP = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        if (P[i] <= 0) continue;
+        const k = H[i] * area * kBase * (1 + techOf(i));
+        dP[i] += k > 0 ? rate * P[i] * (1 - P[i] / k) : -0.3 * P[i];
+        const crowd = k > 0 ? P[i] / k : 2, x = i % cols, y = (i / cols) | 0;
+        let out = 0; const flows = [];
+        for (const [dx, dy] of D4) {
+          const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+          const j = Y * cols + X; if (!dry(j) || A[j] > front) continue;
+          const f = MIGRATE * P[i] * Math.max(0, H[j] - H[i] + crowd) / F[j];
+          if (f > 0) { flows.push([j, f]); out += f; }
+        }
+        const scale = out > 0.3 * P[i] ? 0.3 * P[i] / out : 1;
+        for (const [j, f] of flows) { dP[j] += f * scale; dP[i] -= f * scale; }
+      }
+      for (let i = 0; i < n; i++) P[i] = Math.max(0, P[i] + dP[i]);
+    }
+    // Migration era (spec §7): foragers spread from the landing over ~60,000 years in 500-year steps,
+    // at hunter-gatherer density; land far from the landing is reached late and stays thinly peopled
+    const MIG = 120;
+    for (let t = 0; t < MIG; t++) grow(2, 0.3, aMax * (t + 1) / (MIG * 0.8));
+    // Agricultural era onward: 50-year ticks, farming density, tech and nations
+    for (let t = 0; t < ages; t++) {
+      const front = Infinity;
+      grow(KBASE, GROW, front);
+      // tech per region: population and contact (gravity connectivity)
+      const rp = regs.map(r => r.cells.reduce((a, c) => a + P[c], 0));
+      const C = regs.map((_, a) => { if (!live[a]) return 0; let c = 0; regs.forEach((_, b) => { if (b !== a && live[b]) { const d = regCost(a, b); if (d < Infinity) c += rp[b] / Math.pow(Math.max(1, d), GRAVITY); } }); return c; });
+      const cMax = Math.max(1e-9, ...C);
+      regs.forEach((_, a) => { if (live[a]) tech[a] += TECH_RATE * Math.log10(1 + rp[a]) * (1 + s.civConnect * C[a] / cMax); });
+      regs.forEach((_, a) => { if (!live[a]) return; regs.forEach((_, b) => { if (b !== a && live[b] && tech[b] > tech[a]) { const d = regCost(a, b); if (d < Infinity) tech[a] += 0.04 * (tech[b] - tech[a]) * Math.min(1, 6 / d); } }); });
+      // nations: emergence
+      regs.forEach((r, a) => {
+        if (!live[a] || rp[a] < emergePop || tech[a] < s.civEmergeTech) return;
+        if (nations.some(nt => (nt.alive || t - nt.fell < 10) && region[nt.core] === a)) return;   // one per region; a fallen one leaves a gap
+        if (r.cells.filter(c => owner[c] >= 0).length > r.cells.length * 0.4) return;               // already ruled by a neighbour
+        let best = -1; for (const c of r.cells) if (owner[c] < 0 && (best < 0 || P[c] > P[best])) best = c;
+        if (best < 0) return;
+        const id = nations.length;
+        nations.push({ id, core: best, born: t, fell: -1, alive: true, tech: tech[a], tCore: w.temp[best], cells: 1 });
+        for (const c of r.cells) if (owner[c] < 0 && dist(c, best) <= 3) owner[c] = id;     // the founding heartland
+      });
+      // nations: strength, expansion, contested borders, collapse
+      const str = nations.map(nt => 0);
+      for (let i = 0; i < n; i++) if (owner[i] >= 0) { const nt = nations[owner[i]]; str[nt.id] += P[i] * nt.tech / (1 + dist(i, nt.core)); }
+      const score = (nt, c) => str[nt.id] / (F[c] * (1 + s.civMismatch * Math.abs(w.temp[c] - nt.tCore) / sig) * (1 + dist(c, nt.core) / 6) ** 2);   // power fades with distance from the capital
+      for (const nt of nations) {
+        if (!nt.alive) continue;
+        if (region[nt.core] >= 0) nt.tech = Math.max(nt.tech, tech[region[nt.core]]);
+        const cand = [];
+        for (let i = 0; i < n; i++) {
+          if (owner[i] !== nt.id) continue;
+          const x = i % cols, y = (i / cols) | 0;
+          for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (dry(j) && owner[j] !== nt.id && A[j] <= front) cand.push(j); }
+        }
+        const scored = [...new Set(cand)].map(c => [c, score(nt, c)]).filter(([c, sc]) => sc > annexNeed && (owner[c] < 0 || sc > 1.15 * score(nations[owner[c]], c))).sort((a, b) => b[1] - a[1]).slice(0, 8);
+        for (const [c] of scored) owner[c] = nt.id;
+      }
+      for (const nt of nations) {
+        if (!nt.alive) continue;
+        let pop = 0, cells = 0; for (let i = 0; i < n; i++) if (owner[i] === nt.id) { pop += P[i]; cells++; }
+        nt.cells = cells; nt.pop = pop; nt.peak = Math.max(nt.peak || 0, cells);
+        if (owner[nt.core] !== nt.id || (t - nt.born > 6 && pop < emergePop * 0.25)) { nt.alive = false; nt.fell = t; for (let i = 0; i < n; i++) if (owner[i] === nt.id) owner[i] = -1; }
+      }
+    }
+    let pTot = 0, pT = 0, lT = 0, lN = 0;
+    for (let i = 0; i < n; i++) if (dry(i)) { lT += w.temp[i]; lN++; if (P[i] > 0) { pTot += P[i]; pT += P[i] * w.temp[i]; } }
+    return { H, T, W: Wt, B, F, A, aMax, P, owner, nations, region, seed, peak, years: ages * 50,
+      pop: pTot, popTemp: pTot ? pT / pTot : NaN, landTemp: lN ? lT / lN : NaN };
+  }
+
+  // colours for the Civilization views
+  const lerp = (a, b, t) => a.map((v, k) => Math.round(v + (b[k] - v) * t));
+  function color(w, layer, i) {
+    const c = w.civ;
+    if (!c) return [0, 0, 0];
+    if (!w.land[i]) return [14, 20, 30];
+    if (w.lake[i] === 1) return [40, 90, 150];
+    const v01 = v => v < 0.5 ? lerp([40, 24, 20], [200, 150, 50], v * 2) : lerp([200, 150, 50], [120, 220, 90], (v - 0.5) * 2);
+    switch (layer) {
+      case 'civH': return v01(c.H[i]);
+      case 'civT': return v01(c.T[i]);
+      case 'civW': return v01(c.W[i]);
+      case 'civB': return v01(c.B[i]);
+      case 'civBand': { const t = w.temp[i], s = w.settings, inBand = Math.abs(t - c.peak) <= s.civSigma; return inBand ? [240, 200, 80] : [50, 50, 58]; }
+      case 'civF': { const f = c.F[i]; return f === Infinity ? [0, 0, 0] : lerp([90, 200, 110], [120, 40, 40], Math.min(1, Math.log(f / 0.5) / Math.log(16))); }
+      case 'civA': { const a = c.A[i]; if (a === Infinity) return [30, 30, 30]; const t = a / Math.max(1e-6, c.aMax), band = Math.floor(t * 10) % 2; return lerp(band ? [60, 120, 200] : [80, 150, 230], [200, 80, 80], t); }
+      case 'civP': { const p = c.P[i]; if (p <= 0) return [30, 28, 26]; const t = Math.min(1, Math.log10(1 + p) / 5); return lerp([60, 40, 30], [255, 200, 90], t); }
+      case 'civN': { const o = c.owner[i]; if (o < 0) return c.P[i] > 0 ? [70, 66, 60] : [36, 34, 32]; const h = (o * 137) % 360, f = k => { const a = (k + h / 30) % 12; return 0.5 - 0.4 * Math.max(-1, Math.min(a - 3, 9 - a, 1)); }; return [f(0), f(8), f(4)].map(v => Math.round(v * 255)); }
+    }
+    return [0, 0, 0];
+  }
+  root.CivSim = { run, color, koppen };
 })(window);
 </script>
 <script>
@@ -1718,7 +1969,7 @@ $('#editGlyphBtn').onclick = () => openEditor(cur);
 const GEN_GROUPS = [
   ['Land', [['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland']]],
   ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves']]],
-  ['People & places', [['settle', 'Villages & castle'], ['roads', 'Roads, trails & tunnels'], ['sea', 'Sea routes & boats'], ['poi', 'Landmarks (mine, dragon, inn, skulls…)']]],
+  ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['sea', 'Sea routes & boats'], ['poi', 'Landmarks (mine, dragon, inn, skulls…)']]],
   ['Map dressing', [['compass', 'Compass'], ['title', 'Title label']]],
 ];
 const GEN_OPTS = GEN_GROUPS.flatMap(g => g[1]);
@@ -1788,7 +2039,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   // rivers form where enough water collects (see WorldGen flow accumulation): a channel begins where
   // the flow from its catchment crosses a threshold, and widens as tributaries join downstream.
   // Every river therefore has a real source: a spring, glacier meltwater, or a lake's outlet.
-  const sources = [];
+  const sources = [], riverOrder = new Uint8Array(n);
   if (o.rivers && cs.rivers > 0) {
     const F = W.flow, drain = W.drain;
     const lf = []; for (let i = 0; i < n; i++) if (W.land[i] && LK[i] !== 2) lf.push(F[i]);
@@ -1814,6 +2065,15 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       const run = [i]; let c = i, ok = false;
       while (drain[c] >= 0 && run.length < 6) { c = drain[c]; if (!W.land[c] || LK[c]) break; if (ups[c] > 1) { ok = true; break; } run.push(c); }
       if (!ok && run.length < 5) for (const r of run) { chan[r] = 0; if (drain[r] >= 0) ups[drain[r]]--; }
+    }
+    // Strahler order: 1 at sources; where two streams of equal order meet, the order goes up
+    const chanCells = []; for (let i = 0; i < n; i++) if (chan[i]) chanCells.push(i);
+    chanCells.sort((a, b) => F[a] - F[b]);
+    const topIn = new Uint8Array(n), topCount = new Uint8Array(n);
+    for (const i of chanCells) {
+      riverOrder[i] = topIn[i] ? (topCount[i] > 1 ? topIn[i] + 1 : topIn[i]) : 1;
+      const d = drain[i]; if (d < 0 || !chan[d]) continue;
+      if (riverOrder[i] > topIn[d]) { topIn[d] = riverOrder[i]; topCount[d] = 1; } else if (riverOrder[i] === topIn[d]) topCount[d]++;
     }
     const wide = thr * 3.5;
     for (let i = 0; i < n; i++) {
@@ -1846,15 +2106,29 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   }
 
 
-  // settlements: prefer mild, moist, flat, near water; spread across the land
+  // settlements come from a history simulation (CivSim): habitability, arrival, growth, nations
   const landCells = []; for (let i = 0; i < n; i++) if (land[i]) landCells.push(i);
-  const want = Math.max(3, Math.min(8, Math.round(landCells.length / 170)));
-  const spacing = Math.max(7, Math.sqrt(landCells.length / want) * 0.85);
-  const habit = i => 1 - Math.min(1, Math.abs(T[i] - 14) / 18) - Math.abs(M[i] - 0.55) * 0.8 + (W.distWater[i] <= 3 ? 0.25 : 0) + R() * 0.6;
-  const cand = landCells.filter(i => H[i] < cs.hillLine && !m.paths.river[i] && !isBiome(i, 'glacier', 'wetland', 'alpine', 'peaks'))
-    .map(i => [i, habit(i)]).sort((a, b) => b[1] - a[1]).map(a => a[0]);
-  const vill = [];
-  for (const i of cand) { if (vill.every(j => dist2(i, j) > spacing)) vill.push(i); if (vill.length >= want) break; }
+  const civ = W.civ = CivSim.run(W, { order: riverOrder, lake: LK }, cs);
+  if (cs.civTemp !== 'off') { const base = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { civTemp: 'off' })); civ.baseline = { popTemp: base.popTemp, nations: base.nations.length }; }
+  const PP = civ.P; let maxP = 0; for (const i of landCells) if (PP[i] > maxP) maxP = PP[i];
+  const isPeak = i => { const [x, y] = xy(i); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dy) continue; const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; if (PP[Y * cols + X] > PP[i]) return false; } return true; };
+  const okSite = i => land[i] && !m.paths.river[i] && !m.paths.wriver[i] && !reserved(...xy(i));
+  const sites = [];                        // [cell, kind]: 'city' | 'town' | 'hamlet'
+  // densest places first (capitals ahead of all), each new site keeps its distance from the last
+  const byPop = landCells.filter(i => PP[i] > 0.03 * maxP && okSite(i)).sort((a, b) => PP[b] - PP[a] || (isPeak(b) - isPeak(a)));
+  for (const nt of civ.nations) if (nt.alive && okSite(nt.core)) byPop.unshift(nt.core);
+  const cap = { city: 4, town: 8, hamlet: 14 }, count = { city: 0, town: 0, hamlet: 0 };
+  for (const i of byPop) {
+    let kind = PP[i] > 0.5 * maxP ? 'city' : PP[i] > 0.15 * maxP ? 'town' : 'hamlet';
+    if (kind === 'city' && count.city >= cap.city) kind = 'town';
+    if (count[kind] >= cap[kind]) continue;
+    const gap = kind === 'hamlet' ? 3.5 : 5;
+    if (sites.some(([j]) => j === i || dist2(i, j) < gap)) continue;
+    sites.push([i, kind]); count[kind]++;
+  }
+  const capitals = new Set(civ.nations.filter(nt => nt.alive).map(nt => nt.core));
+  const vill = sites.filter(([, k]) => k !== 'hamlet').slice(0, 10).map(([i]) => i);
+  if (!vill.length && sites.length) vill.push(sites[0][0]);
 
   // terrain-aware road routing (see lay/route): flat is cheap, forest/swamp/mountains dear,
   // rivers need bridges, existing roads are reused, turns cost extra
@@ -1927,15 +2201,27 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       if (extra && extra[2] < avg * 1.6 && R() < 0.7) lay(route(vill[extra[0]], vill[extra[1]], 'trail'), 'trail');
     }
   }
-  const hub = deg.length ? deg.indexOf(Math.max(...deg)) : -1;
-  if (o.settle) vill.forEach((i, k) => {
-    const [x, y] = xy(i);
-    for (const [X, Y] of footprint(x, y, 3)) {
-      const j = Y * cols + X;
-      if (land[j] && !m.paths.road[j] && !m.paths.trail[j] && R() < 0.45) { const b = TERRAIN_BY.village; m.terr[j] = b.idx; m.vari[j] = pickVariant(b, R); }
+  if (o.settle) {
+    const paint = (j, id, p) => { if (land[j] && !m.paths.road[j] && !m.paths.trail[j] && !m.paths.tunnel[j] && R() < p) { const b = TERRAIN_BY[id]; m.terr[j] = b.idx; m.vari[j] = pickVariant(b, R); } };
+    for (const [i, kind] of sites) {
+      const [x, y] = xy(i);
+      if (kind === 'city') { for (const [X, Y] of footprint(x, y, 5)) paint(Y * cols + X, 'village', 0.3); for (const [X, Y] of footprint(x, y, 3)) paint(Y * cols + X, 'city', 0.75); }
+      else if (kind === 'town') for (const [X, Y] of footprint(x, y, 3)) paint(Y * cols + X, 'village', 0.5);
+      else { paint(i, civ.H[i] < 0.2 ? 'tents' : 'village', 0.9); continue; }
+      m.markers.push({ id: capitals.has(i) ? 'castle' : 'ring', x, y, t: 0 });
     }
-    m.markers.push({ id: k === hub ? 'castle' : 'ring', x, y, t: 0 });
-  });
+    // fallen nations leave ruins at their old capitals
+    for (const nt of civ.nations) if (!nt.alive && nt.peak >= 12 && nt.fell - nt.born >= 5) { const [x, y] = xy(nt.core); for (const [X, Y] of footprint(x, y, 3)) paint(Y * cols + X, 'ruins', 0.55); }
+    // nation borders: trace each nation's outer ring of cells
+    if (o.nations) {
+      const ow = civ.owner, edge = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        if (ow[i] < 0) continue; const [x, y] = xy(i);
+        for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (land[j] && ow[j] !== ow[i] && (ow[j] < 0 || ow[i] < ow[j])) { edge[i] = 1; break; } }
+      }
+      for (let i = 0; i < n; i++) if (edge[i]) { const [x, y] = xy(i); for (const [dx, dy] of [[1, 0], [0, 1]]) { const X = x + dx, Y = y + dy; if (X >= cols || Y >= rows) continue; const j = Y * cols + X; if (edge[j] && ow[j] === ow[i]) connect('border', [x, y], [X, Y]); } }
+    }
+  }
   // harbour
   let harbour = -1;
   if (o.settle && o.roads && vill.length && R() < 0.8) {
@@ -2037,7 +2323,16 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   const names = ['UNCHARTED\nISLE', 'BLASTED\nISLE', 'THE MIGHTY\nHAUNT', 'LONELY\nREACH', 'ISLE OF\nEMBERS', 'GLOOM\nHOLLOW'];
   if (o.title) m.labels.push({ x: 8, y: (rows - 4) * C, text: names[(R() * names.length) | 0], s: 1, box: true, t: 0 });
 }
-function regenerate(keepSeed) { pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); }
+function civReport() {
+  const el = $('#civReport'), c = lastWorld && lastWorld.civ; if (!el) return;
+  if (!c) { el.textContent = ''; return; }
+  const rose = c.nations.length, fell = c.nations.filter(nt => !nt.alive).length, k = v => v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : Math.round(v / 1000) + 'k';
+  const theory = climate.civTemp === 'off' ? 'temperature off' : 'peak ' + c.peak + ' °C';
+  let t = `<b>History</b> · ${c.years.toLocaleString()} years, ${theory}: ${rose} nation${rose === 1 ? '' : 's'} rose${fell ? ', ' + fell + ' fell' : ''}. ${k(c.pop)} people live at an average ${c.popTemp.toFixed(1)} °C (land average ${c.landTemp.toFixed(1)} °C).`;
+  if (c.baseline) t += ` <b>Baseline</b> with temperature off: people average ${c.baseline.popTemp.toFixed(1)} °C, ${c.baseline.nations} nation${c.baseline.nations === 1 ? '' : 's'}. ${Math.abs(c.popTemp - c.baseline.popTemp) < 0.5 ? 'Temperature adds little here.' : 'The temperature band is shaping where people live.'}`;
+  el.innerHTML = t;
+}
+function regenerate(keepSeed) { pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); civReport(); }
 $('#gen').onclick = () => regenerate(climate.lockSeed);
 
 /* ---------------- generator panel: features + climate settings ---------------- */
@@ -2062,6 +2357,24 @@ const CLIMATE_UI = [
   ['coastHumidity', 'Coastal humidity', 'range', 0, 1.5, 0.05, '×'],
   ['rivers', 'River density', 'range', 0, 10, 1, '', 'How little collected water it takes to carve a channel. Higher = more, smaller streams. 0 = none'],
   ['lakes', 'Lakes', 'range', 0, 3, 0.25, '×', 'How readily hollows fill with water. In dry places they become salt flats. 0 = none'],
+  ['Civilization'],
+  ['civTemp', 'Temperature theory', 'select', [['theory', 'Theory: peak 17.5 °C'], ['biological', 'Biological: peak 21 °C'], ['custom', 'Custom peak'], ['off', 'Off (baseline)']]],
+  ['civPeak', 'Custom peak', 'range', 5, 30, 0.5, ' °C', 'Ideal mean temperature when the theory is set to Custom'],
+  ['civSigma', 'Temperature tolerance', 'range', 1, 10, 0.5, ' °C', 'Width of the comfortable band. Lower = stricter'],
+  ['civTempWeight', 'Temperature weight', 'range', 0, 1, 0.05, '', 'How strongly the temperature fit limits population. 1 = strict spec (H = T × W × B)'],
+  ['civRiverKm', 'River reach', 'range', 5, 100, 5, ' km', 'How far a major river or lake makes dry land farmable (the Nile effect)'],
+  ['civConnect', 'Contact & trade', 'range', 0, 2, 0.1, '×', 'How much neighbours speed up technology. 0 = population only'],
+  ['civMismatch', 'Climate frontiers', 'range', 0, 3, 0.1, '×', 'How hard nations find it to expand into a different climate. 0 = no effect'],
+  ['civAges', 'History length', 'range', 10, 150, 5, ' × 50 yr'],
+  ['Advanced civilization'],
+  ['civCellKm', 'Cell size', 'range', 5, 60, 1, ' km'],
+  ['civPMin', 'Too dry below', 'range', 0, 600, 10, ' mm/yr'],
+  ['civPOpt', 'Enough rain at', 'range', 200, 2000, 50, ' mm/yr'],
+  ['civRiverOrder', 'Major river order', 'range', 1, 5, 1, '', 'Strahler order a river needs to count as major'],
+  ['civEmerge', 'Nation needs', 'range', 20, 1000, 10, 'k people'],
+  ['civEmergeTech', 'Nation needs tech', 'range', 0.2, 3, 0.1, ''],
+  ['civRegionH', 'Heartland habitability', 'range', 0.1, 0.9, 0.05, '', 'Habitability that counts as a heartland region'],
+  ['civSea', 'Sea crossing cost', 'range', 1, 20, 0.5, '×', 'Cost to cross a shallow-sea cell. Open ocean is impassable'],
   ['Borders'],
   ['blend', 'Blend width', 'range', 0, 1, 0.05, '', 'Dithered mixing where biomes meet'],
   ['wander', 'Border wander', 'range', 0, 1, 0.05, '', 'How far borders meander'],
@@ -2172,8 +2485,9 @@ function climateAt(x, y) {
   if (!W || W.cols !== map.cols || W.rows !== map.rows) return '';
   const i = y * W.cols + x;
   if (!W.land[i]) return `  ·  sea · ${Math.round(-W.heightM[i])} m deep · ${W.temp[i].toFixed(1)} °C`;
+  const c = W.civ, civTxt = c && c.H ? ` · habitability ${c.H[i].toFixed(2)} (T ${c.T[i].toFixed(2)} W ${c.W[i].toFixed(2)} B ${c.B[i].toFixed(2)})` + (c.P[i] > 0 ? ` · ${c.P[i] >= 1000 ? Math.round(c.P[i] / 1000) + 'k' : Math.round(c.P[i])} people` : '') + (c.owner[i] >= 0 ? ` · nation ${c.owner[i] + 1}` : '') : '';
   if (W.lake[i]) return `  ·  ${W.lake[i] === 1 ? 'lake' : 'salt flat'} · ${Math.round(W.fillM[i] - W.heightM[i])} m deep · surface ${Math.round(W.fillM[i])} m · ${W.temp[i].toFixed(1)} °C`;
-  return `  ·  ${WorldGen.BIOMES[W.biome[i]].name} · ${Math.round(W.heightM[i])} m · ${W.temp[i].toFixed(1)} °C · moisture ${W.moist[i].toFixed(2)} · flow ${(W.flow[i] / Math.max(1e-6, W.runoff[i] || 0.01)).toFixed(0)}× own rain · lat ${W.latOf(y).toFixed(1)}°`;
+  return `  ·  ${WorldGen.BIOMES[W.biome[i]].name} · ${Math.round(W.heightM[i])} m · ${W.temp[i].toFixed(1)} °C · moisture ${W.moist[i].toFixed(2)} · flow ${(W.flow[i] / Math.max(1e-6, W.runoff[i] || 0.01)).toFixed(0)}× own rain · lat ${W.latOf(y).toFixed(1)}°${civTxt}`;
 }
 
 /* ---------------- boot ---------------- */
