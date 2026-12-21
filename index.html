@@ -289,8 +289,8 @@ HAUNT</textarea>
    * mix:   [brush id, chance] — each cell picks at most one brush; leftover chance = bare land
    */
   const BIOMES = [
-    { id: 'glacier',     name: 'Glacier',              color: '#eaf4ff', group: 'biomes', mix: [['snow', 0.6]] },
-    { id: 'polarDesert', name: 'Polar desert',         color: '#c3ccd4', group: 'biomes', mix: [['snow', 0.1], ['rocky', 0.06]] },
+    { id: 'glacier',     name: 'Glacier',              color: '#eaf4ff', group: 'biomes', mix: [['ice', 0.42], ['snow', 0.16]] },
+    { id: 'polarDesert', name: 'Polar desert',         color: '#c3ccd4', group: 'biomes', mix: [['ice', 0.08], ['snow', 0.08], ['rocky', 0.05]] },
     { id: 'tundra',      name: 'Tundra',               color: '#9db1a2', group: 'biomes', mix: [['grass', 0.1], ['snow', 0.1], ['rocks', 0.03]] },
     { id: 'coldDesert',  name: 'Cold desert',          color: '#a99f88', group: 'biomes', mix: [['rocky', 0.14], ['rocks', 0.08]] },
     { id: 'taiga',       name: 'Taiga',                color: '#2e6b4f', group: 'forest', mix: [['pines', 0.82]] },
@@ -299,9 +299,10 @@ HAUNT</textarea>
     { id: 'tempForest',  name: 'Temperate forest',     color: '#3f8f3f', group: 'forest', mix: [['trees', 0.6], ['pines', 0.15]] },
     { id: 'tempRain',    name: 'Temperate rainforest', color: '#1f6f55', group: 'forest', mix: [['pines', 0.55], ['trees', 0.35]] },
     { id: 'desert',      name: 'Hot desert',           color: '#e4c27a', group: 'biomes', mix: [['desert', 0.38]] },
-    { id: 'savanna',     name: 'Savanna',              color: '#c9b45a', group: 'biomes', mix: [['grass', 0.18], ['palms', 0.06]] },
-    { id: 'tropSeason',  name: 'Tropical dry forest',  color: '#6aa83a', group: 'forest', mix: [['trees', 0.45], ['palms', 0.2]] },
-    { id: 'tropRain',    name: 'Tropical rainforest',  color: '#1d8a3a', group: 'forest', mix: [['palms', 0.45], ['trees', 0.45]] },
+    { id: 'savanna',     name: 'Savanna',              color: '#c9b45a', group: 'biomes', mix: [['acacia', 0.14], ['grass', 0.14]] },
+    { id: 'tropSeason',  name: 'Tropical dry forest',  color: '#6aa83a', group: 'forest', mix: [['trees', 0.35], ['acacia', 0.18], ['palms', 0.1]] },
+    { id: 'tropRain',    name: 'Tropical rainforest',  color: '#1d8a3a', group: 'forest', mix: [['jungle', 0.8], ['palms', 0.08]] },
+    { id: 'badlands',    name: 'Badlands',             color: '#c0683a', group: 'biomes', mix: [['mesa', 0.32], ['desert', 0.06]] },
     { id: 'wetland',     name: 'Wetland',              color: '#4f7f6f', group: 'biomes', mix: [['swamp', 0.5], ['grass', 0.1]] },
     { id: 'beach',       name: 'Beach',                color: '#f0e0a8', group: 'biomes', mix: [['rocks', 0.03]] },
     { id: 'hills',       name: 'Hills',                color: '#8f9a5a', group: 'relief', mix: [['hills', 0.38], ['grass', 0.1]] },
@@ -512,7 +513,9 @@ HAUNT</textarea>
       else if (distWater[i] <= 1 && h < 60 && t > 4 && jitter() < 0.55) id = 'beach';
       else {
         id = TABLE[bandOf(t, s.tempBands)][bandOf(m, s.moistBands)];
-        if (h > s.hillLine && OPEN.has(id)) id = 'hills';
+        // hot, dry, broken ground erodes into mesas and canyons instead of green hills
+        if ((id === 'desert' || (id === 'shrubland' && t > s.tempBands[3] - 3)) && h > s.hillLine * 0.45) id = 'badlands';
+        else if (h > s.hillLine && OPEN.has(id)) id = 'hills';
       }
       biome[i] = BI[id];
     }
@@ -635,6 +638,7 @@ const THEMES = {
   haunt: { name: 'The Mighty Haunt', bg:'#000000', ink:'#ffffff', land:'#1b1916', dither:'#4a4a4a', onLand:null, frame:'#9b9b9b',
     mountain:'#f08a2a', peak:'#9a9a9a', volcano:'#7d6a62', snow:'#ffffff', hill:'#7bb34a', rock:'#9a9a9a', forest:'#2e9e3f', trunk:'#6b4e36', tree:'#a3d13b',
     deadtree:'#3e6670', grass:'#58b847', swamp:'#4f9a2f', desert:'#e8b64c', cactus:'#58a03a', water:'#3b8fe8', lava:'#c4252f',
+    jungle:'#1f8a3a', acacia:'#c8a23a', mesa:'#d0602a', ice:'#a8dcff',
     field:'#5b4632', fence:'#5b4632', mushroom:'#d8283a', stem:'#4a78d8', flower:'#e68fae', building:'#d8d8d8', roof:'#b06a2c',
     grave:'#8a8fa0', ruin:'#8a8a8a', road:'#ffffff', trail:'#ffffff', river:'#3b8fe8', wall:'#9a9a9a', rail:'#b0b0b0', border:'#c4252f',
     star:'#f5d63a', danger:'#d8283a', heart:'#ffffff', gold:'#f5d63a', label:'#ffffff' },
@@ -642,11 +646,12 @@ const THEMES = {
   castles: mono('Close Castles', '#fcf4dc', '#121212', '#a39f93', '#6b685f', null,
     { landDither:'#54514a', frame:'#121212', label:'#121212' }),
   pocket: mono('Pocket Town', '#2f6b50', '#dff5c8', '#3a7a59', '#6ea57a', null,
-    { forest:'#8ac06c', tree:'#8ac06c', grass:'#8ac06c', hill:'#8ac06c', swamp:'#8ac06c', cactus:'#8ac06c', deadtree:'#8ac06c',
+    { forest:'#8ac06c', tree:'#8ac06c', jungle:'#8ac06c', acacia:'#8ac06c', grass:'#8ac06c', hill:'#8ac06c', swamp:'#8ac06c', cactus:'#8ac06c', deadtree:'#8ac06c',
       water:'#b5dca0', river:'#b5dca0', frame:'#8ac06c', trunk:'#8ac06c' }),
   atlas: { name: 'Atlas — parchment', bg:'#efe3c4', ink:'#3a2a1c', land:'#e0cb98', dither:'#b49f72', onLand:null, frame:'#3a2a1c',
     mountain:'#8b5a2b', peak:'#6f6a60', volcano:'#5a4038', snow:'#fffaf0', hill:'#7d8a3e', rock:'#6f6a60', forest:'#3f6b34', trunk:'#5a3d22', tree:'#5d8a3a',
     deadtree:'#5a4a3a', grass:'#6d8f3f', swamp:'#4f6f3a', desert:'#b8842e', cactus:'#4f7a33', water:'#3d6f9e', lava:'#a8322a',
+    jungle:'#2f5a2a', acacia:'#8a7a32', mesa:'#9a4a26', ice:'#6f9ab8',
     field:'#a8884a', fence:'#6b4a2a', mushroom:'#b8342e', stem:'#7a5a3a', flower:'#c0506a', building:'#3a2a1c', roof:'#a8432a',
     grave:'#5a5a5a', ruin:'#6f6a60', road:'#3a2a1c', trail:'#3a2a1c', river:'#3d6f9e', wall:'#5a4a3a', rail:'#3a2a1c', border:'#a8322a',
     star:'#c8901a', danger:'#a8322a', heart:'#a8322a', gold:'#c8901a', label:'#3a2a1c' },
@@ -755,7 +760,34 @@ const TERRAIN = [
   TB('settle','ruins','Ruins',['ruin'],50,[
     '........ 1....... 1...1... 11..1.1. 11.11.1. 1111111. ........ ........',
     '........ ........ .1...... .1..1... .11.1... .1111.1. ........ ........']),
+  // added later: appended so brush numbers in saved maps don't shift (palette order comes from PALETTE_AFTER)
+  TB('terrain','jungle','Jungle',['jungle','tree'],90,[
+    '.111.11. 11111111 11211111 .1111121 .2.112.. .2..2... ....2... ........',
+    '........ .11..11. 11111111 11111111 .111211. ..2..2.. ..2..2.. ........',
+    '........ ..1.1... .1.1.1.. 1..1..1. ...1.... ...1.... ........ ........'],[3,3,1]),
+  TB('terrain','acacia','Savanna',['acacia','trunk'],40,[
+    '........ .111111. 11111111 ...2.2.. ....2... ....2... ....2... ........',
+    '........ ........ ..1111.. .111111. ...22... ...2.... ...2.... ........',
+    '........ ........ ........ ........ ........ ..1.1... ...1.... ........'],[3,2,2]),
+  TB('terrain','mesa','Badlands',['mesa','desert'],55,[
+    '........ ........ .11111.. .1...1.. .12221.. 1.....1. 1111111. ........',
+    '........ ....111. ....1.1. .1111.1. .1.2...1 .1.2...1 11111111 ........',
+    '........ .2...... ..2..... ..2.2... ...2.... ...2.2.. ....2... ........'],[3,2,1]),
+  TB('terrain','ice','Ice',['ice','snow'],45,[
+    '........ ..1..... ..1..... ...1.... ...11... .....1.. .....1.. ........',
+    '........ ........ 111.1111 ...1.... ...1.... 1111.111 ........ ........',
+    '........ ....2... ...222.. ....2... ........ ........ ........ ........'],[2,2,1]),
 ];
+// where each newer brush sits in the palette
+const PALETTE_AFTER = { jungle: 'palms', acacia: 'jungle', mesa: 'desert', ice: 'snow' };
+function paletteOrder(list) {
+  const out = list.filter(b => !PALETTE_AFTER[b.id]);
+  for (const b of list) if (PALETTE_AFTER[b.id]) {
+    const j = out.findIndex(o => o.id === PALETTE_AFTER[b.id]);
+    out.splice(j < 0 ? out.length : j + 1, 0, b);
+  }
+  return out;
+}
 const TERRAIN_BY = {}; TERRAIN.forEach((b, i) => { b.idx = i + 1; TERRAIN_BY[b.id] = b; });
 
 const PATHS = [
@@ -1245,7 +1277,7 @@ function thumb(item) {
   return cv;
 }
 function buildPalette() {
-  const groups = { 'g-ground': GROUND, 'g-terrain': TERRAIN.filter(b => b.group === 'terrain'), 'g-settle': TERRAIN.filter(b => b.group === 'settle'), 'g-path': PATHS, 'g-marker': MARKERS };
+  const groups = { 'g-ground': GROUND, 'g-terrain': paletteOrder(TERRAIN.filter(b => b.group === 'terrain')), 'g-settle': TERRAIN.filter(b => b.group === 'settle'), 'g-path': PATHS, 'g-marker': MARKERS };
   itemEls.clear();
   for (const id in groups) {
     const el = document.getElementById(id); el.innerHTML = '';
@@ -1287,7 +1319,7 @@ function setSize(v) { brushSize = Math.max(1, Math.min(12, v)); $('#size').value
 const COLOR_GROUPS = [
   ['Base', [['bg','Background'],['land','Land'],['landDither','Land texture'],['dither','Shore'],['onLand','Ink on land'],['ink','Ink'],['frame','Label box'],['label','Label text']]],
   ['Terrain', [['mountain','Mountains'],['peak','Peaks'],['volcano','Volcanoes'],['snow','Snow'],['hill','Hills'],['rock','Rocks'],['forest','Pines'],['tree','Woods'],['trunk','Trunks'],
-    ['deadtree','Dead wood'],['grass','Grass'],['swamp','Swamp'],['desert','Desert'],['cactus','Cactus'],['water','Water'],['lava','Lava'],
+    ['jungle','Jungle'],['acacia','Savanna trees'],['deadtree','Dead wood'],['grass','Grass'],['swamp','Swamp'],['desert','Desert'],['cactus','Cactus'],['mesa','Badlands'],['ice','Ice'],['water','Water'],['lava','Lava'],
     ['field','Crops'],['fence','Fences'],['mushroom','Mushroom'],['stem','Stems'],['flower','Flowers']]],
   ['Settlements', [['building','Buildings'],['roof','Roofs'],['grave','Graves'],['ruin','Ruins']]],
   ['Roads & rivers', [['road','Road'],['trail','Trail'],['river','River'],['wall','Wall'],['rail','Railway'],['border','Border']]],
@@ -1641,7 +1673,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   // terrain-aware road routing (see lay/route): flat is cheap, forest/swamp/mountains dear,
   // rivers need bridges, existing roads are reused, turns cost extra
   const wobble = new Float32Array(n).map(() => R());
-  const tcost = { pines: 2.5, trees: 2, palms: 1.5, swamp: 3, desert: 0.6, hills: 1.2, mountains: 5, rocky: 1.5, snow: 1, volcano: 20, village: 0 };
+  const tcost = { pines: 2.5, trees: 2, palms: 1.5, jungle: 3.5, acacia: 0.8, mesa: 3, ice: 1.5, swamp: 3, desert: 0.6, hills: 1.2, mountains: 5, rocky: 1.5, snow: 1, volcano: 20, village: 0 };
   const cellCost = (j, type) => {
     if (!land[j] || H[j] > cs.peakLine) return Infinity;
     if (m.paths.road[j]) return 0.25;

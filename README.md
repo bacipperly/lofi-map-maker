@@ -4,7 +4,7 @@ Paint tiny pixel-glyph fantasy maps in the browser: mountains, forests, villages
 
 **Play it:** https://bacipperly.github.io/lofi-map-maker/
 
-- **Brushes:** about 25 terrain and settlement brushes, plus ground patterns, roads, rivers, trails, rails, walls and borders that join up as you draw, and 30+ markers. There are also pixel-font text labels.
+- **Brushes:** about 30 terrain and settlement brushes (including jungle, savanna, badlands and ice), plus ground patterns, roads, rivers, trails, rails, walls and borders that join up as you draw, and 30+ markers. There are also pixel-font text labels.
 - **Your own glyphs:** redraw any brush or marker in the built-in pixel editor, with variants, and reset to the original at any time.
 - **Themes:** The Mighty Haunt, Blasted Isle, Close Castles, Pocket Town, Atlas, Paper, Blueprint and Phosphor CRT. You can edit every colour.
 - **Climate-driven island generator:**
