@@ -96,6 +96,9 @@ summary button{padding:1px 6px;font-size:10px}
 .gp-h{font-size:10px;letter-spacing:2px;color:var(--dim);text-transform:uppercase;margin-bottom:6px}
 #genChecks label{display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer}
 #genChecks label input{accent-color:var(--acc)}
+#genChecks .gc-g{margin-bottom:6px}
+#genChecks .gc-h{font-size:10.5px;color:var(--acc);margin:6px 0 1px;opacity:.85}
+#genChecks .gc-g label{padding-left:2px}
 .gp-f{display:flex;gap:5px;margin-top:9px;border-top:1px solid var(--line);padding-top:9px}
 .gp-f #genGo{margin-left:auto}
 #genPanel .gp-f{flex-wrap:wrap;position:sticky;bottom:-10px;background:var(--panel);padding-bottom:4px}
@@ -1711,11 +1714,14 @@ $('#gModal').addEventListener('pointerdown', e => { if (e.target.id === 'gModal'
 $('#editGlyphBtn').onclick = () => openEditor(cur);
 
 /* ---------------- island generator ---------------- */
-const GEN_OPTS = [
-  ['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland'],
-  ['shore', 'Shoreline dither'], ['waves', 'Ocean waves'], ['settle', 'Villages & castle'], ['roads', 'Roads & trails'],
-  ['rivers', 'Rivers'], ['poi', 'Points of interest (mine, dragon, inn, skulls…)'], ['sea', 'Sea routes & boats'], ['compass', 'Compass'], ['title', 'Title label'],
+// grouped for the panel; GEN_OPTS stays a flat list of [key, label]
+const GEN_GROUPS = [
+  ['Land', [['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland']]],
+  ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves']]],
+  ['People & places', [['settle', 'Villages & castle'], ['roads', 'Roads, trails & tunnels'], ['sea', 'Sea routes & boats'], ['poi', 'Landmarks (mine, dragon, inn, skulls…)']]],
+  ['Map dressing', [['compass', 'Compass'], ['title', 'Title label']]],
 ];
+const GEN_OPTS = GEN_GROUPS.flatMap(g => g[1]);
 let genOpts = Object.fromEntries(GEN_OPTS.map(([k]) => [k, true]));
 try { Object.assign(genOpts, JSON.parse(localStorage.getItem('lofimap.genopts') || '{}')); } catch (e) {}
 let climate = Object.assign({}, WorldGen.DEFAULTS, { lockSeed: false });
@@ -2082,10 +2088,15 @@ function syncClimateUI() {
   const live = () => { if (climate.lockSeed) regenerate(true); };
   const draw = () => {
     box.innerHTML = '';
-    for (const [k, label] of GEN_OPTS) {
-      const l = document.createElement('label'), c = document.createElement('input');
-      c.type = 'checkbox'; c.checked = genOpts[k]; c.onchange = () => { genOpts[k] = c.checked; save(); live(); };
-      l.append(c, document.createTextNode(label)); box.appendChild(l);
+    for (const [title, opts] of GEN_GROUPS) {
+      const g = document.createElement('div'); g.className = 'gc-g';
+      const h = document.createElement('div'); h.className = 'gc-h'; h.textContent = title; g.appendChild(h);
+      for (const [k, label] of opts) {
+        const l = document.createElement('label'), c = document.createElement('input');
+        c.type = 'checkbox'; c.checked = genOpts[k]; c.onchange = () => { genOpts[k] = c.checked; save(); live(); };
+        l.append(c, document.createTextNode(label)); g.appendChild(l);
+      }
+      box.appendChild(g);
     }
   };
   draw();
