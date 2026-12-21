@@ -1859,7 +1859,9 @@ function fitZoom() {
 }
 function afterLoad() {
   if (!THEMES[map.theme]) map.theme = 'haunt';
-  map._merged = null; resolved.clear(); syncGenSize(); syncTitle(); if (map.gen && !worldReady()) { rebuildWorld(); civReport(); } if ($('#viewStack').children.length) viewNote();
+  map._merged = null; resolved.clear(); syncGenSize(); syncTitle();
+  if (map.gen && !worldReady()) { rebuildWorld(); civReport(); }
+  else if (!map.gen && recoverWorld()) { civReport(); autosave(); $('#status').textContent = 'Found the seed and settings behind this map: its data layers are back.'; } if ($('#viewStack').children.length) viewNote();
   buildPalette(); buildThemes(); buildColorEditor(); layout(); autosave();
   if (edItem) edSync();
 }
@@ -2640,6 +2642,30 @@ function syncClimateUI() {
 
 // data layer images, one pixel per cell, rebuilt when a new world is generated
 function worldReady() { const W = lastWorld; return !!W && !!map.gen && W.genId === map.gen.id && W.cols === map.cols && W.rows === map.rows; }
+// older maps were saved without their seed and settings. Try the seed and settings in this browser
+// (the last ones used to generate): if replaying them rebuilds this map's land and terrain, adopt them.
+// Hand edits after generating are fine; a different map won't match. Tried once per map per visit.
+const recoveryTried = new Set();
+function recoverWorld() {
+  if (map.gen) return false;
+  let land = 0; for (let i = 0; i < map.ground.length; i++) if (map.ground[i] === 1) land++;
+  const key = climate.seed + '|' + map.cols + 'x' + map.rows + '|' + land;
+  if (land < 20 || !climate.seed || recoveryTried.has(key)) return false;
+  recoveryTried.add(key);
+  const keepMap = map, cIn = $('#genCols').value, rIn = $('#genRows').value;
+  let trial = null, W = null;
+  $('#genCols').value = keepMap.cols; $('#genRows').value = keepMap.rows;
+  try { generate(genOpts, true); trial = map; W = lastWorld; }
+  catch (e) { trial = null; }
+  finally { map = keepMap; $('#genCols').value = cIn; $('#genRows').value = rIn; }
+  if (!trial || trial.cols !== keepMap.cols || trial.rows !== keepMap.rows) { lastWorld = null; return false; }
+  let g = 0, t = 0, n = keepMap.ground.length;
+  for (let i = 0; i < n; i++) { if (trial.ground[i] === keepMap.ground[i]) g++; if (trial.terr[i] === keepMap.terr[i]) t++; }
+  if (g / n < 0.97 || t / n < 0.8) { lastWorld = null; return false; }
+  keepMap.gen = trial.gen; W.genId = trial.gen.id; lastWorld = W;
+  recoveryTried.delete(key);                                       // only failures are remembered
+  return true;
+}
 // a map made by the generator stores its seed and settings: replay the generator off to the side
 // (the map itself is untouched) to get its world back for the data layers and hover readout
 function rebuildWorld() {
@@ -2674,7 +2700,9 @@ function drawViewStack(c, w, h) {
   c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
 }
 function viewNote() {
-  $('#viewNote').textContent = worldReady() ? '' : 'Data layers need a generated map: press ✦ Generate island. A map you painted or opened has no climate data behind it.';
+  $('#viewNote').textContent = worldReady() ? '' : map.gen
+    ? 'This map\'s data could not be rebuilt. Generating a new map (✦ Generate island) brings data layers back.'
+    : 'This map has no climate data behind it: it was painted by hand, opened from a file, or generated before maps saved their seed and settings (and the current seed doesn\'t rebuild it). Generate a map to use data layers.';
   document.querySelectorAll('.vrow').forEach(r => r.classList.toggle('na', r.dataset.id !== 'map' && !worldReady()));
 }
 function changedViews() { saveViews(); needPresent = true; }
