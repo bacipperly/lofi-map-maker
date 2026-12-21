@@ -1323,8 +1323,12 @@ function pathImg(p, mask, col, back, taper = 0) {
   cv = mkCanvas(C, C); const x = cv.getContext('2d');
   const w = p.w, o = 4 - Math.ceil(w / 2), d = mask & 15;
   const hasV = (d & (N | S)) || !(d & (E | W)), hasH = (d & (E | W)) || !(d & (N | S));
-  const vy0 = (d & N) ? 0 : o, vy1 = (d & S) ? 7 : o + w - 1, hx0 = (d & W) ? 0 : o, hx1 = (d & E) ? 7 : o + w - 1;
   const tp = taper & 15 & ~d;
+  // a wide river that ends where narrow streams cross it side-on stops flush with their far bank
+  // (the 2 px stream is 1 px narrower on each side than the 4 px hub, so the hub would poke out)
+  const t1 = d === W && (tp & (N | S)) ? 1 : 0, t2 = d === E && (tp & (N | S)) ? 1 : 0;
+  const t3 = d === N && (tp & (E | W)) ? 1 : 0, t4 = d === S && (tp & (E | W)) ? 1 : 0;
+  const vy0 = (d & N) ? 0 : o + t4, vy1 = (d & S) ? 7 : o + w - 1 - t3, hx0 = (d & W) ? 0 : o + t2, hx1 = (d & E) ? 7 : o + w - 1 - t1;
   // pixels removed from the hub for the taper: the hub's outer corners on each tapered side
   const chamfer = (xx, yy, isBack) => {
     if (!tp) return false;
@@ -1338,8 +1342,8 @@ function pathImg(p, mask, col, back, taper = 0) {
   };
   if (p.back && back) {
     x.fillStyle = back;
-    if (hasV) { const a = (d & N) ? 0 : o - 1, b = (d & S) ? 8 : o + w + 1; x.fillRect(o - 1, a, w + 2, b - a); }
-    if (hasH) { const a = (d & W) ? 0 : o - 1, b = (d & E) ? 8 : o + w + 1; x.fillRect(a, o - 1, b - a, w + 2); }
+    if (hasV) { const a = (d & N) ? 0 : o - 1 + t4, b = (d & S) ? 8 : o + w + 1 - t3; x.fillRect(o - 1, a, w + 2, b - a); }
+    if (hasH) { const a = (d & W) ? 0 : o - 1 + t2, b = (d & E) ? 8 : o + w + 1 - t1; x.fillRect(a, o - 1, b - a, w + 2); }
     if (tp) for (let yy = 0; yy < 8; yy++) for (let xx = 0; xx < 8; xx++) if (chamfer(xx, yy, true)) x.clearRect(xx, yy, 1, 1);
   }
   const cuts = { 3: [o, o + w - 1], 6: [o, o], 12: [o + w - 1, o], 9: [o + w - 1, o + w - 1] };
