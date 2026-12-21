@@ -121,7 +121,7 @@ summary button{padding:1px 6px;font-size:10px}
   <button id="gridBtn" class="on" title="Toggle grid (H)">Grid</button>
   <select id="viewLayer" title="Climate view: see the data behind the last generated map">
     <option value="">View: Map</option><option value="biomes">View: Biomes</option><option value="elevation">View: Elevation</option>
-    <option value="temperature">View: Temperature</option><option value="moisture">View: Moisture</option></select>
+    <option value="temperature">View: Temperature</option><option value="moisture">View: Moisture</option><option value="flow">View: Water flow</option></select>
   <span class="sep"></span>
   <span class="genwrap">
     <button id="gen" title="Replace the map with a random island">✦ Generate island</button><button id="genOptsBtn" title="Choose what the generator adds">▾</button>
@@ -471,10 +471,12 @@ HAUNT</textarea>
         const up = inside ? carry[u] : s.oceanMoisture;               // air arriving from off-map is ocean air
         if (!land[i]) { carry[i] = up + (s.oceanMoisture - up) * 0.3; continue; }
         const rise = Math.max(0, heightM[i] - (inside ? Math.max(0, heightM[u]) : 0)) / 1000;
-        const frac = Math.min(0.9, 0.035 * s.rainfall + rise * 1.4 * s.rainShadow);
+        // near the equator hot rising air (the ITCZ) rains out every afternoon: extra convective rain
+        const itcz = Math.max(0, 1 - Math.abs(latOf(y)) / 14);
+        const frac = Math.min(0.9, (0.035 + 0.055 * itcz) * s.rainfall + rise * 1.4 * s.rainShadow);
         const rain = up * frac;
         rainOut[i] = rain;
-        carry[i] = up - rain + rain * 0.35;                           // plants & lakes re-evaporate some of it
+        carry[i] = up - rain + rain * (0.35 + 0.45 * itcz);   // forests recycle rain; rainforests make about half their own
       }
       return rainOut;
     }
@@ -613,9 +615,33 @@ HAUNT</textarea>
       }
     }
 
+    // water budget. runoff = rain that isn't evaporated (warm air takes more), plus meltwater from
+    // glaciers and permanent snow. flow = a cell's runoff plus everything that drains into it, summed
+    // down the drainage tree. Salt-flat basins have no outlet: water entering them evaporates there.
+    const runoff = new Float32Array(n), flow = new Float32Array(n), indeg = new Int32Array(n);
+    const glacierIds = new Set([BI.glacier, BI.peaks, BI.polarDesert]);
+    for (let i = 0; i < n; i++) {
+      if (!land[i]) continue;
+      // Budyko curve (Fu's form): evaporation is capped by energy (potential evaporation, from
+      // temperature) where it's wet and by the water supply where it's dry; the rest runs off
+      const P = Math.max(1e-5, precip[i]), PET = 0.0028 * Math.max(1.5, temp[i] + 6), phi = PET / P;
+      const etFrac = 1 + phi - Math.pow(1 + Math.pow(phi, 2.6), 1 / 2.6);
+      runoff[i] = P * Math.max(0, 1 - etFrac);
+      if (glacierIds.has(biome[i]) || (heightM[i] > s.peakLine && temp[i] < 0)) runoff[i] *= 1.6;   // stored ice melting
+      if (drain[i] >= 0 && land[drain[i]]) indeg[drain[i]]++;
+    }
+    const order = []; for (let i = 0; i < n; i++) if (land[i] && !indeg[i]) order.push(i);
+    for (let k = 0; k < order.length; k++) {
+      const c = order[k]; flow[c] += runoff[c];
+      const d = drain[c]; if (d < 0 || !land[d]) continue;
+      if (lake[c] !== 2 || lake[d] === 2) flow[d] += flow[c];
+      if (--indeg[d] === 0) order.push(d);
+    }
+    let flowMax = 0; for (let i = 0; i < n; i++) if (flow[i] > flowMax) flowMax = flow[i];
+
     return {
       cols, rows, settings: s, sea, elev, land, heightM, temp, precip, moist, biome,
-      distWater, distLand, windRow, latOf, drain, lake, fillM, rand: rng(s.seed + ':place')
+      distWater, distLand, windRow, latOf, drain, lake, fillM, runoff, flow, flowMax, rand: rng(s.seed + ':place')
     };
   }
 
@@ -639,6 +665,12 @@ HAUNT</textarea>
     if (layer === 'elevation') return w.land[i] ? ramp(ELEV, w.heightM[i]) : ramp(SEA, w.heightM[i]);
     if (layer === 'temperature') { const c = ramp(TEMP, w.temp[i]); return w.land[i] ? c : c.map(v => Math.round(v * 0.55)); }
     if (layer === 'moisture') return w.land[i] ? ramp(MOIST, w.moist[i]) : [16, 32, 44];
+    if (layer === 'flow') {
+      if (!w.land[i]) return [14, 22, 34];
+      if (w.lake[i] === 1) return [70, 150, 230];
+      const t = Math.min(1, Math.log1p(w.flow[i] / Math.max(1e-6, w.flowMax) * 400) / Math.log1p(400));
+      return [Math.round(40 + 30 * t), Math.round(36 + 150 * t * t), Math.round(30 + 225 * t)];
+    }
     if (layer === 'biomes') return !w.land[i] ? [28, 53, 84] : w.lake[i] === 1 ? [58, 120, 190] : w.lake[i] === 2 ? [236, 228, 208] : hexRgb(BIOMES[w.biome[i]].color);
     return [0, 0, 0];
   }
@@ -926,6 +958,7 @@ const MARKERS = [
   MK('portal','Portal','magic','..1111.. .1....1. 1..11..1 1.1..1.1 1.1..1.1 1..11..1 .1....1. ..1111..'),
   MK('sign','Signpost','ink','...1.... 111111.. 1111111. 111111.. ...1.... ...1.... ...1.... ..111...'),
   MK('well','Well','ink','..1111.. .111111. .1....1. .1..1.1. 11111111 1.1.1.11 11111111 ........'),
+  MK('spring','Spring','river','...1.... ...1.... ..111... .11111.. .11.11.. ..111... ........ .1.1.1..'),
   MK('temple','Temple','ink','...11... .111111. 11111111 1.1..1.1 1.1..1.1 1.1..1.1 11111111 ........'),
 ];
 const MARKER_BY = {}; MARKERS.forEach(m => MARKER_BY[m.id] = m);
@@ -1746,39 +1779,66 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     if (top >= 0 && H[top] > cs.alpineLine) { const [tx, ty] = xy(top); for (const [X, Y] of footprint(tx, ty, 3)) { const j = Y * cols + X; if (H[j] > cs.alpineLine * 0.9) put(j, 'volcano', 1); } }
   }
 
-  // lakes overflow: each lake (a river fed it, or it's big) spills from its lowest rim down to the sea
-  function lakeOutflows() {
-    const seen = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      if (LK[i] !== 1 || seen[i]) continue;
-      const cells = [i], q = [i]; seen[i] = 1;
-      while (q.length) { const c = q.pop(), [x, y] = xy(c); for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (LK[j] === 1 && !seen[j]) { seen[j] = 1; cells.push(j); q.push(j); } } }
-      const fed = cells.some(c => m.paths.river[c]);
-      if (!fed && !(cells.length >= 5 && R() < 0.6)) continue;
-      let c = i; while (LK[c] === 1 && W.drain[c] >= 0) { const d = W.drain[c]; if (LK[d] !== 1) break; c = d; }
-      const path = [c]; let k = c;
-      while (W.drain[k] >= 0 && path.length < 400) { k = W.drain[k]; path.push(k); if (!land[k] || m.paths.river[k]) break; }
-      if (path.length < 2) continue;
-      for (let j = 0; j + 1 < path.length; j++) connect('river', xy(path[j]), xy(path[j + 1]));
-    }
-  }
-  // rivers: start where rain is heaviest on high ground, then follow the drainage map to the sea
+  // rivers form where enough water collects (see WorldGen flow accumulation): a channel begins where
+  // the flow from its catchment crosses a threshold, and widens as tributaries join downstream.
+  // Every river therefore has a real source: a spring, glacier meltwater, or a lake's outlet.
+  const sources = [];
   if (o.rivers && cs.rivers > 0) {
-    const src = []; for (let i = 0; i < n; i++) if (land[i] && H[i] > cs.hillLine * 0.5) src.push([i, W.precip[i] * (0.6 + R() * 0.8) * Math.min(1, W.distWater[i] / 6)]);
-    src.sort((a, b) => b[1] - a[1]);
-    const starts = []; let made = 0;
-    for (const [s0] of src) {
-      if (made >= cs.rivers) break;
-      if (m.paths.river[s0] || starts.some(j => dist2(j, s0) < 7)) continue;
-      const path = [s0]; let c = s0;
-      while (land[c] && LK[c] !== 2 && W.drain[c] >= 0 && path.length < 400) { c = W.drain[c]; path.push(c); if (m.paths.river[c]) break; }
-      if (path.length < 8) continue;                       // too short to read as a river
-      starts.push(s0);
-      for (let j = 0; j + 1 < path.length; j++) connect('river', xy(path[j]), xy(path[j + 1]));
-      made++;
+    const F = W.flow, drain = W.drain;
+    const lf = []; for (let i = 0; i < n; i++) if (W.land[i] && LK[i] !== 2) lf.push(F[i]);
+    lf.sort((a, b) => b - a);
+    // a channel needs a fixed amount of collected water (so dry worlds really get fewer rivers);
+    // the density slider lowers that amount. Very wet worlds are capped so rivers don't carpet the map.
+    const need = 0.8 / (0.4 + 0.2 * cs.rivers);
+    const cap = lf[Math.min(lf.length - 1, Math.floor(lf.length * (0.01 + 0.008 * cs.rivers)))] || 0;
+    const thr = Math.max(need, cap);
+    const chan = new Uint8Array(n);
+    for (let i = 0; i < n; i++) if (W.land[i] && LK[i] !== 2 && F[i] > thr) chan[i] = 1;
+    // a lake only stays fresh if it overflows (otherwise it turns salty: a salt flat). So every
+    // freshwater lake spills from its outlet, the lake cell whose drainage leaves the lake.
+    for (let i = 0; i < n; i++) {
+      if (LK[i] !== 1 || drain[i] < 0 || LK[drain[i]] === 1) continue;
+      chan[i] = 1; let c = drain[i], k = 0;
+      while (c >= 0 && W.land[c] && !LK[c] && !chan[c] && k++ < 400) { chan[c] = 1; c = drain[c]; }
+    }
+    const ups = new Int32Array(n); for (let i = 0; i < n; i++) if (chan[i] && drain[i] >= 0) ups[drain[i]]++;
+    // prune gullies: channels that reach the sea within a few cells without meeting another channel
+    for (let i = 0; i < n; i++) {
+      if (!chan[i] || ups[i] || LK[i] === 1) continue;
+      const run = [i]; let c = i, ok = false;
+      while (drain[c] >= 0 && run.length < 6) { c = drain[c]; if (!W.land[c] || LK[c]) break; if (ups[c] > 1) { ok = true; break; } run.push(c); }
+      if (!ok && run.length < 5) for (const r of run) { chan[r] = 0; if (drain[r] >= 0) ups[drain[r]]--; }
+    }
+    const wide = thr * 3.5;
+    for (let i = 0; i < n; i++) {
+      if (!chan[i]) continue;
+      const d = drain[i]; if (d < 0) continue;
+      if (LK[i] === 1 && LK[d] === 1) continue;                                 // inside a lake: no channel
+      connect(F[i] > wide ? 'wriver' : 'river', xy(i), xy(d));
+      if (!ups[i] && LK[i] !== 1) sources.push(i);
+    }
+    // what feeds each source
+    for (const h of sources) {
+      const cold = W.temp[h] < 2 || isBiome(h, 'glacier', 'peaks', 'polarDesert') || H[h] > cs.peakLine;
+      if (cold) { if (!m.terr[h]) put(h, isBiome(h, 'glacier', 'polarDesert') ? 'ice' : 'snow', 1); }   // meltwater from snow and ice
+    }
+    // springs: groundwater surfaces where a slope eases off (the drop from the ground just upstream
+    // of the source is steep). Mark the clearest few.
+    const springs = [];
+    for (const h of sources) {
+      if (W.temp[h] < 2 || H[h] > cs.peakLine) continue;
+      const [hx, hy] = xy(h); let drop = 0;
+      for (const [dx, dy] of D4) { const X = hx + dx, Y = hy + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (W.drain[j] === h) drop = Math.max(drop, H[j] - H[h]); }
+      if (drop > 40) springs.push([h, drop]);
+    }
+    springs.sort((a, b) => b[1] - a[1]);
+    const placed = [];
+    for (const [h] of springs) {
+      if (placed.length >= 4 || placed.some(q => dist2(q, h) < 6)) continue;
+      const [x, y] = xy(h); m.markers.push({ id: 'spring', x, y, t: 0 }); placed.push(h);
     }
   }
-  if (o.rivers) lakeOutflows();
+
 
   // settlements: prefer mild, moist, flat, near water; spread across the land
   const landCells = []; for (let i = 0; i < n; i++) if (land[i]) landCells.push(i);
@@ -1994,7 +2054,7 @@ const CLIMATE_UI = [
   ['rainfall', 'Rainfall rate', 'range', 0.2, 3, 0.05, '×', 'Higher = wet coasts, drier interiors'],
   ['rainShadow', 'Rain shadow', 'range', 0, 3, 0.05, '×', 'Rain forced out on windward slopes; dry lee sides'],
   ['coastHumidity', 'Coastal humidity', 'range', 0, 1.5, 0.05, '×'],
-  ['rivers', 'Rivers', 'range', 0, 10, 1, ''],
+  ['rivers', 'River density', 'range', 0, 10, 1, '', 'How little collected water it takes to carve a channel. Higher = more, smaller streams. 0 = none'],
   ['lakes', 'Lakes', 'range', 0, 3, 0.25, '×', 'How readily hollows fill with water. In dry places they become salt flats. 0 = none'],
   ['Borders'],
   ['blend', 'Blend width', 'range', 0, 1, 0.05, '', 'Dithered mixing where biomes meet'],
@@ -2102,7 +2162,7 @@ function climateAt(x, y) {
   const i = y * W.cols + x;
   if (!W.land[i]) return `  ·  sea · ${Math.round(-W.heightM[i])} m deep · ${W.temp[i].toFixed(1)} °C`;
   if (W.lake[i]) return `  ·  ${W.lake[i] === 1 ? 'lake' : 'salt flat'} · ${Math.round(W.fillM[i] - W.heightM[i])} m deep · surface ${Math.round(W.fillM[i])} m · ${W.temp[i].toFixed(1)} °C`;
-  return `  ·  ${WorldGen.BIOMES[W.biome[i]].name} · ${Math.round(W.heightM[i])} m · ${W.temp[i].toFixed(1)} °C · moisture ${W.moist[i].toFixed(2)} · lat ${W.latOf(y).toFixed(1)}°`;
+  return `  ·  ${WorldGen.BIOMES[W.biome[i]].name} · ${Math.round(W.heightM[i])} m · ${W.temp[i].toFixed(1)} °C · moisture ${W.moist[i].toFixed(2)} · flow ${(W.flow[i] / Math.max(1e-6, W.runoff[i] || 0.01)).toFixed(0)}× own rain · lat ${W.latOf(y).toFixed(1)}°`;
 }
 
 /* ---------------- boot ---------------- */
