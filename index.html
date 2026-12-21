@@ -19,6 +19,28 @@ button:hover{border-color:#5a5a5a}
 button.on{background:var(--acc);color:#000;border-color:var(--acc)}
 button.primary{border-color:var(--acc);color:var(--acc)}
 aside{overflow-y:auto;border-right:1px solid var(--line);background:var(--panel);padding:6px 10px 60px}
+aside .tabs{display:flex;margin:-6px -10px 6px;border-bottom:1px solid var(--line);position:sticky;top:-6px;background:var(--panel);z-index:5}
+aside .tabs button{flex:1;border:0;border-radius:0;background:none;padding:10px 0 8px;color:var(--dim);letter-spacing:2px;text-transform:uppercase;font-size:10.5px;border-bottom:2px solid transparent}
+aside .tabs button.on{color:var(--acc);border-bottom-color:var(--acc);background:none}
+aside .tabs button:hover{color:var(--text)}
+.vrow{border:1px solid var(--line);border-radius:4px;padding:5px 6px;margin-bottom:4px;background:#1a1a1a}
+.vrow.off .vname{color:var(--dim)}
+.vrow.na{opacity:.45}
+.vrow.dragging{opacity:.35}
+.vrow.over-top{box-shadow:0 -2px 0 var(--acc)}
+.vrow.over-bot{box-shadow:0 2px 0 var(--acc)}
+.vtop{display:flex;align-items:center;gap:6px}
+.vtop .grip{cursor:grab;color:var(--dim);user-select:none;padding:0 2px;letter-spacing:-2px}
+.vtop input{accent-color:var(--acc);margin:0}
+.vtop .vname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.vtop .vtag{font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:1px}
+.vtop .vmv{padding:0 4px;font-size:9px;line-height:16px}
+.vctl{display:flex;align-items:center;gap:6px;margin-top:5px}
+.vctl[hidden],.vdesc[hidden]{display:none}
+.vctl input[type=range]{flex:1;min-width:0;accent-color:var(--acc)}
+.vctl output{width:32px;text-align:right;color:var(--dim);font-size:10.5px}
+.vctl select{font-size:10.5px;padding:1px 2px}
+.vdesc{font-size:10px;color:var(--dim);margin-top:4px;line-height:1.35}
 aside h2{font-size:10px;letter-spacing:2px;color:var(--dim);margin:14px 0 6px;text-transform:uppercase;font-weight:normal}
 .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
 .item{padding:4px 2px 3px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:9px;color:var(--dim);overflow:hidden;min-width:0}
@@ -133,13 +155,6 @@ summary button{padding:1px 6px;font-size:10px}
   <button id="zout" title="Zoom out (-)">−</button><span id="zlbl" style="min-width:26px;text-align:center">2×</span><button id="zin" title="Zoom in (+)">+</button>
   <button id="zfit">Fit</button>
   <button id="gridBtn" class="on" title="Toggle grid (H)">Grid</button>
-  <select id="viewLayer" title="Climate view: see the data behind the last generated map">
-    <option value="">View: Map</option><option value="biomes">View: Biomes</option><option value="elevation">View: Elevation</option>
-    <option value="temperature">View: Temperature</option><option value="moisture">View: Moisture</option><option value="flow">View: Water flow</option>
-    <optgroup label="Civilization"><option value="civH">View: Habitability (H)</option><option value="civT">View: Temperature fit (T)</option>
-    <option value="civW">View: Water (W)</option><option value="civB">View: Biome (B)</option><option value="civBand">View: Temperature band</option>
-    <option value="civF">View: Travel cost</option><option value="civA">View: Arrival time</option><option value="civP">View: Population</option>
-    <option value="civN">View: Nations</option></optgroup></select>
   <span class="sep"></span>
   <span class="genwrap">
     <button id="gen" title="Replace the map with a random island">✦ Generate island</button><button id="genOptsBtn" title="Choose what the generator adds">▾</button>
@@ -183,6 +198,8 @@ summary button{padding:1px 6px;font-size:10px}
 </header>
 
 <aside>
+  <div class="tabs" role="tablist"><button data-tab="tools" class="on" role="tab">Tools</button><button data-tab="views" role="tab">Views</button></div>
+  <div id="tabTools">
   <h2>Tools</h2>
   <div class="tools" id="tools">
     <button data-tool="draw">Paint<kbd>B</kbd></button>
@@ -225,6 +242,16 @@ HAUNT</textarea>
     <b>⌘/Ctrl</b>+wheel zoom · right-drag erases<br>
     <b>⌘/Ctrl+Z</b> undo · <b>⇧</b> redo<br>
     Your map autosaves in this browser.
+  </div>
+  </div>
+  <div id="tabViews" hidden>
+    <h2>Layers</h2>
+    <p class="hint">The top of the list draws on top. Drag <b>⋮⋮</b> or use ▲▼ to reorder. Tick a layer to show it, then set its opacity and blend.</p>
+    <div id="viewNote" class="hint"></div>
+    <div id="viewStack"></div>
+    <div class="row"><button id="viewsMapOnly" style="flex:1">Map only</button><button id="viewsReset" style="flex:1">Reset layers</button></div>
+    <h2>Blends</h2>
+    <p class="hint"><b>Normal</b> covers what's below. <b>Multiply</b> darkens: lay elevation or nations over the map and still see the glyphs. <b>Screen</b> lightens. <b>Overlay</b> boosts contrast.</p>
   </div>
 </aside>
 
@@ -1261,7 +1288,8 @@ function serialize(s) {
   return { app: 'lofi-map-maker', v: 1, cols: s.cols, rows: s.rows, theme: s.theme, tids: TERRAIN.map(b => b.id),
     ground: b64(s.ground), terr: b64(s.terr), vari: b64(s.vari), tint: b64(s.tint),
     paths: Object.fromEntries(Object.entries(s.paths).map(([k, v]) => [k, b64(v)])),
-    markers: s.markers, labels: s.labels, tints: s.tints, custom: s.custom || {}, glyphs: s.glyphs || {} };
+    markers: s.markers, labels: s.labels, tints: s.tints, custom: s.custom || {}, glyphs: s.glyphs || {},
+    ...(s.gen ? { gen: s.gen } : {}) };
 }
 function deserialize(o) {
   const s = newState(o.cols, o.rows, THEMES[o.theme] ? o.theme : 'haunt'), n = o.cols * o.rows;
@@ -1272,6 +1300,7 @@ function deserialize(o) {
   s.markers = (o.markers || []).filter(m => MARKER_BY[m.id]);
   s.labels = o.labels || []; s.tints = o.tints && o.tints.length ? o.tints : [null];
   s.custom = o.custom || {}; s.glyphs = o.glyphs || {};
+  if (o.gen && o.gen.climate && o.gen.opts) s.gen = o.gen;      // how it was generated, to rebuild its data layers
   return s;
 }
 let saveTimer = 0;
@@ -1438,7 +1467,39 @@ function render() {
 }
 
 let hover = null;
-let lastWorld = null, viewLayer = '', ovl = null, ovlWorld = null, ovlLayer = '';   // climate view
+let lastWorld = null;   // the world behind the last generated map (for the data layers)
+// [id, name, group, what the colours mean]
+const VIEW_LAYERS = [
+  ['map', 'Map', 'paint', 'Your painted map: terrain, roads, rivers, markers and labels.'],
+  ['biomes', 'Biomes', 'climate', 'Biome zones from temperature and moisture (the Whittaker table).'],
+  ['elevation', 'Elevation', 'climate', 'Sea depth and land height, from deep ocean to high peaks.'],
+  ['temperature', 'Temperature', 'climate', 'Mean temperature from cold to hot (latitude, altitude, noise).'],
+  ['moisture', 'Moisture', 'climate', 'How wet the land is after wind, rain shadows and recycling.'],
+  ['flow', 'Water flow', 'climate', 'Water collected from upstream. Bright lines are where rivers form.'],
+  ['civH', 'Habitability (H)', 'people', 'H = T × W × B. Dark is unlivable, green is ideal for settling.'],
+  ['civT', 'Temperature fit (T)', 'people', 'How close each place is to the human temperature niche.'],
+  ['civW', 'Water (W)', 'people', 'Enough rain to farm, or nearness to a major river or lake.'],
+  ['civB', 'Biome (B)', 'people', 'How farmable the biome is: temperate best, rainforest and tundra hard.'],
+  ['civBand', 'Temperature band', 'people', 'Yellow is inside the comfortable temperature band.'],
+  ['civF', 'Travel cost', 'people', 'Green is easy to cross (rivers, coasts), red is hard (mountains, ice).'],
+  ['civA', 'Arrival time', 'people', 'When people first reached each place: blue early, red late.'],
+  ['civP', 'Population', 'people', 'Where people live at the end of the history. Brighter is denser.'],
+  ['civN', 'Nations', 'people', 'Each colour is a nation. Grey is settled but unclaimed.'],
+];
+const VIEW_BY = Object.fromEntries(VIEW_LAYERS.map(v => [v[0], v]));
+const BLENDS = [['source-over', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay']];
+const viewDefaults = () => [...VIEW_LAYERS.slice(1), VIEW_LAYERS[0]].map(([id]) => ({ id, on: id === 'map', op: id === 'map' ? 1 : 0.8, blend: 'source-over', open: false }));
+let views = viewDefaults();
+try {
+  const saved = JSON.parse(localStorage.getItem('lofimap.views') || 'null');
+  if (Array.isArray(saved)) {
+    const known = saved.filter(v => VIEW_BY[v.id]).map(v => ({ ...viewDefaults().find(d => d.id === v.id), ...v }));
+    const missing = viewDefaults().filter(d => !known.some(v => v.id === d.id));
+    views = [...missing.filter(d => d.id !== 'map'), ...known, ...missing.filter(d => d.id === 'map')];
+  }
+} catch (e) {}
+const saveViews = () => { try { localStorage.setItem('lofimap.views', JSON.stringify(views)); } catch (e) {} };
+const layerCache = new Map(); let layerWorld = null;
 function footprint(cx, cy, size) {
   const out = [], lo = -Math.floor((size - 1) / 2), hi = lo + size - 1, mid = (lo + hi) / 2, r2 = (size / 2) ** 2 + 0.01;
   for (let y = lo; y <= hi; y++) for (let x = lo; x <= hi; x++) {
@@ -1451,9 +1512,7 @@ function footprint(cx, cy, size) {
 function present() {
   const z = zoom, cs = C * z;
   dx.imageSmoothingEnabled = false;
-  dx.drawImage(nat, 0, 0, view.width, view.height);
-  const ov = overlayCanvas();
-  if (ov) { dx.globalAlpha = 0.92; dx.drawImage(ov, 0, 0, view.width, view.height); dx.globalAlpha = 1; }
+  drawViewStack(dx, view.width, view.height);
   if (showGrid && z >= 2) {
     dx.fillStyle = 'rgba(128,128,128,0.13)';
     for (let x = 1; x < map.cols; x++) dx.fillRect(x * cs, 0, 1, view.height);
@@ -1805,7 +1864,7 @@ function fitZoom() {
 }
 function afterLoad() {
   if (!THEMES[map.theme]) map.theme = 'haunt';
-  map._merged = null; resolved.clear(); $('#cols').value = map.cols; $('#rows').value = map.rows; syncGenSize(); syncTitle();
+  map._merged = null; resolved.clear(); $('#cols').value = map.cols; $('#rows').value = map.rows; syncGenSize(); syncTitle(); if (map.gen && !worldReady()) { rebuildWorld(); civReport(); } if ($('#viewStack').children.length) viewNote();
   buildPalette(); buildThemes(); buildColorEditor(); layout(); autosave();
   if (edItem) edSync();
 }
@@ -2030,8 +2089,11 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (!keepSeed) { climate.seed = newSeed(); saveClimate(); }
   const size = genSize(), oldTitle = ((titleLabel() || {}).text) || '';
   const m = newState(size[0], size[1], map.theme); m.custom = { ...map.custom }; m.glyphs = map.glyphs; map = m;
+  // remember how this map was made, so its climate data can be rebuilt after a reload
+  const { lockSeed, ...used } = climate;
+  m.gen = { id: used.seed + ':' + Date.now().toString(36) + ':' + ((Math.random() * 1e6) | 0), climate: used, opts: { ...o } };
   const cols = m.cols, rows = m.rows, n = cols * rows;
-  const W = WorldGen.generate(cols, rows, climate); lastWorld = W;
+  const W = WorldGen.generate(cols, rows, climate); lastWorld = W; W.genId = m.gen.id;
   const LK = W.lake, land = W.land.map((v, i) => v && LK[i] !== 1 ? 1 : 0);   // lake water is not land
   const R = W.rand, H = W.heightM, T = W.temp, M = W.moist, BIO = WorldGen.BIOMES, cs = W.settings;
   const xy = i => [i % cols, (i / cols) | 0];
@@ -2579,25 +2641,102 @@ function syncClimateUI() {
   document.addEventListener('pointerdown', e => { if (!panel.hidden && !e.target.closest('.genwrap')) panel.hidden = true; });
 })();
 
-/* ---------------- climate view overlay ---------------- */
-function overlayCanvas() {
+/* ---------------- views: a stack of layers (the map + data layers) ---------------- */
+
+// data layer images, one pixel per cell, rebuilt when a new world is generated
+function worldReady() { const W = lastWorld; return !!W && !!map.gen && W.genId === map.gen.id && W.cols === map.cols && W.rows === map.rows; }
+// a map made by the generator stores its seed and settings: replay the generator off to the side
+// (the map itself is untouched) to get its world back for the data layers and hover readout
+function rebuildWorld() {
+  const g = map.gen; if (!g || worldReady()) return;
+  const keepMap = map, keepClimate = climate, cIn = $('#genCols').value, rIn = $('#genRows').value;
+  $('#genCols').value = keepMap.cols; $('#genRows').value = keepMap.rows;
+  climate = Object.assign({}, WorldGen.DEFAULTS, g.climate);
+  try { generate(g.opts, true); if (lastWorld) lastWorld.genId = g.id; }
+  catch (e) { lastWorld = null; }
+  finally { map = keepMap; climate = keepClimate; $('#genCols').value = cIn; $('#genRows').value = rIn; }
+}
+function layerCanvas(id) {
+  if (!worldReady()) return null;
   const W = lastWorld;
-  if (!viewLayer || !W || W.cols !== map.cols || W.rows !== map.rows) return null;
-  if (ovl && ovlWorld === W && ovlLayer === viewLayer) return ovl;
-  ovl = mkCanvas(W.cols, W.rows); const x = ovl.getContext('2d'), img = x.createImageData(W.cols, W.rows);
+  if (layerWorld !== W) { layerCache.clear(); layerWorld = W; }
+  let cv = layerCache.get(id); if (cv) return cv;
+  cv = mkCanvas(W.cols, W.rows); const x = cv.getContext('2d'), img = x.createImageData(W.cols, W.rows);
   for (let i = 0; i < W.cols * W.rows; i++) {
-    const c = WorldGen.overlayColor(W, viewLayer, i);
+    const c = WorldGen.overlayColor(W, id, i);
     img.data[i * 4] = c[0]; img.data[i * 4 + 1] = c[1]; img.data[i * 4 + 2] = c[2]; img.data[i * 4 + 3] = 255;
   }
-  x.putImageData(img, 0, 0); ovlWorld = W; ovlLayer = viewLayer; return ovl;
+  x.putImageData(img, 0, 0); layerCache.set(id, cv); return cv;
 }
-$('#viewLayer').onchange = e => {
-  viewLayer = e.target.value; needPresent = true;
-  if (viewLayer && !overlayCanvas()) $('#status').textContent = 'Climate view needs a freshly generated map (✦ Generate) of this size.';
-};
+// draw the stack bottom-up: each visible layer with its opacity and blend
+function drawViewStack(c, w, h) {
+  c.fillStyle = TH().bg; c.fillRect(0, 0, w, h);
+  for (let k = views.length - 1; k >= 0; k--) {
+    const v = views[k]; if (!v.on) continue;
+    const img = v.id === 'map' ? nat : layerCanvas(v.id); if (!img) continue;
+    c.globalAlpha = v.op; c.globalCompositeOperation = v.blend; c.drawImage(img, 0, 0, w, h);
+  }
+  c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+}
+function viewNote() {
+  $('#viewNote').textContent = worldReady() ? '' : 'Data layers need a generated map: press ✦ Generate island. A map you painted or opened has no climate data behind it.';
+  document.querySelectorAll('.vrow').forEach(r => r.classList.toggle('na', r.dataset.id !== 'map' && !worldReady()));
+}
+function changedViews() { saveViews(); needPresent = true; }
+let dragView = null;
+function buildViews() {
+  const box = $('#viewStack'); box.innerHTML = '';
+  views.forEach((v, k) => {
+    const [, name, group, desc] = VIEW_BY[v.id];
+    const row = document.createElement('div'); row.className = 'vrow' + (v.on ? '' : ' off'); row.dataset.id = v.id;
+    row.innerHTML = `<div class="vtop"><span class="grip" draggable="true" title="Drag to reorder">⋮⋮</span>
+      <input type="checkbox" ${v.on ? 'checked' : ''} title="Show this layer"><span class="vname" title="${desc}">${name}</span><span class="vtag">${group}</span>
+      <button class="vmv" data-d="-1" title="Move up" ${k === 0 ? 'disabled' : ''}>▲</button><button class="vmv" data-d="1" title="Move down" ${k === views.length - 1 ? 'disabled' : ''}>▼</button></div>
+      <div class="vctl" ${v.on ? '' : 'hidden'}><input type="range" min="0" max="100" value="${Math.round(v.op * 100)}" title="Opacity"><output>${Math.round(v.op * 100)}%</output>
+      <select title="How this layer mixes with the layers below">${BLENDS.map(([b, l]) => `<option value="${b}" ${v.blend === b ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="vdesc" ${v.on ? '' : 'hidden'}>${desc}</div>`;
+    const [chk] = row.querySelectorAll('.vtop input'), ctl = row.querySelector('.vctl'), dsc = row.querySelector('.vdesc');
+    const show = on => {
+      v.on = on; chk.checked = on; row.classList.toggle('off', !on); ctl.hidden = dsc.hidden = !on; changedViews();
+      if (on && v.id !== 'map' && !worldReady()) $('#status').textContent = 'Data layers need a freshly generated map (✦ Generate island) of this size.';
+    };
+    chk.onchange = () => show(chk.checked);
+    row.querySelector('.vname').onclick = () => show(!v.on);
+    const rng = ctl.querySelector('input'), out = ctl.querySelector('output');
+    rng.oninput = () => { v.op = rng.value / 100; out.textContent = rng.value + '%'; changedViews(); };
+    ctl.querySelector('select').onchange = e => { v.blend = e.target.value; changedViews(); };
+    row.querySelectorAll('.vmv').forEach(b => b.onclick = () => { const to = k + +b.dataset.d; views.splice(to, 0, views.splice(k, 1)[0]); changedViews(); buildViews(); });
+    // drag the grip to reorder
+    const grip = row.querySelector('.grip');
+    grip.ondragstart = e => { dragView = v.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', v.id); e.dataTransfer.setDragImage(row, 12, 12); setTimeout(() => row.classList.add('dragging')); };
+    grip.ondragend = () => { dragView = null; document.querySelectorAll('.vrow').forEach(r => r.classList.remove('dragging', 'over-top', 'over-bot')); };
+    row.ondragover = e => {
+      if (!dragView || dragView === v.id) return; e.preventDefault();
+      const r = row.getBoundingClientRect(), top = e.clientY < r.top + r.height / 2;
+      row.classList.toggle('over-top', top); row.classList.toggle('over-bot', !top);
+    };
+    row.ondragleave = () => row.classList.remove('over-top', 'over-bot');
+    row.ondrop = e => {
+      e.preventDefault(); if (!dragView || dragView === v.id) return;
+      const top = row.classList.contains('over-top'), from = views.findIndex(x => x.id === dragView), moving = views.splice(from, 1)[0];
+      let to = views.findIndex(x => x.id === v.id) + (top ? 0 : 1);
+      views.splice(to, 0, moving); dragView = null; changedViews(); buildViews();
+    };
+    box.appendChild(row);
+  });
+  viewNote();
+}
+$('#viewsMapOnly').onclick = () => { views.forEach(v => { v.on = v.id === 'map'; if (v.id === 'map') { v.op = 1; v.blend = 'source-over'; } }); changedViews(); buildViews(); };
+$('#viewsReset').onclick = () => { views = viewDefaults(); changedViews(); buildViews(); };
+document.querySelectorAll('aside .tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('aside .tabs button').forEach(x => x.classList.toggle('on', x === b));
+  $('#tabTools').hidden = b.dataset.tab !== 'tools'; $('#tabViews').hidden = b.dataset.tab !== 'views';
+  $('aside').scrollTop = 0;
+});
+buildViews();
 function climateAt(x, y) {
   const W = lastWorld;
-  if (!W || W.cols !== map.cols || W.rows !== map.rows) return '';
+  if (!worldReady()) return '';
   const i = y * W.cols + x;
   if (!W.land[i]) return `  ·  sea · ${Math.round(-W.heightM[i])} m deep · ${W.temp[i].toFixed(1)} °C`;
   const c = W.civ, civTxt = c && c.H ? ` · habitability ${c.H[i].toFixed(2)} (T ${c.T[i].toFixed(2)} W ${c.W[i].toFixed(2)} B ${c.B[i].toFixed(2)})` + (c.P[i] > 0 ? ` · ${c.P[i] >= 1000 ? Math.round(c.P[i] / 1000) + 'k' : Math.round(c.P[i])} people` : '') + (c.owner[i] >= 0 ? ` · nation ${c.owner[i] + 1}` : '') : '';
