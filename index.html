@@ -106,6 +106,14 @@ summary button{padding:1px 6px;font-size:10px}
 .gp-f #genGo{margin-left:auto}
 #genPanel .gp-f{flex-wrap:wrap;position:sticky;bottom:-10px;background:var(--panel);padding-bottom:4px}
 #genPanel .gp-f button{padding:4px 7px}
+#genPanel .maprow{display:grid;grid-template-columns:34px 1fr;align-items:center;gap:6px;padding:2px 0;font-size:11px;color:#bbb}
+#genPanel .seedrow2{display:flex;align-items:center;gap:5px;min-width:0}
+#genPanel .seedrow2 input[type=text],#genPanel .seedrow2 textarea{flex:1;min-width:0;padding:2px 4px}
+#genPanel .seedrow2 textarea{resize:none;font:inherit;text-transform:uppercase;line-height:1.3}
+#genPanel .seedrow2 label{display:flex;align-items:center;gap:3px;white-space:nowrap}
+#genPanel .sizerow{display:flex;align-items:center;gap:5px;font-size:11px;color:#999}
+#genPanel .sizerow select{flex:1;min-width:0}
+#genPanel .sizerow input{width:46px}
 *{scrollbar-width:thin;scrollbar-color:#3a3a3a transparent}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
@@ -136,11 +144,18 @@ summary button{padding:1px 6px;font-size:10px}
   <span class="genwrap">
     <button id="gen" title="Replace the map with a random island">✦ Generate island</button><button id="genOptsBtn" title="Choose what the generator adds">▾</button>
     <div id="genPanel" hidden>
+      <div class="gp-h">Map</div>
+      <div class="maprow"><span>Size</span><div class="sizerow"><select id="genSize" title="Size of the generated map, in 8×8 cells">
+        <option value="48x36">Small · 48 × 36</option><option value="64x48">Medium · 64 × 48</option>
+        <option value="96x72">Large · 96 × 72</option><option value="128x96">Huge · 128 × 96</option>
+        <option value="custom">Custom</option></select>
+        <input type="number" id="genCols" min="16" max="256" title="Width in cells"> × <input type="number" id="genRows" min="16" max="256" title="Height in cells"></div></div>
+      <div class="maprow"><span>Seed</span><div class="seedrow2"><input type="text" id="climSeed" spellcheck="false" title="Same seed + same settings = same world"><button id="climDice" title="New random seed">🎲</button>
+        <label title="Keep this seed: Generate and every setting change rebuild the same world"><input type="checkbox" id="climLock"> Lock</label></div></div>
+      <div class="maprow"><span>Title</span><div class="seedrow2"><textarea id="genTitle" rows="2" spellcheck="false" placeholder="No title" title="The title box in the bottom-left corner. Enter starts a second line. Empty removes it."></textarea><button id="titleDice" title="New random name">🎲</button>
+        <label title="Keep this title when generating a new map"><input type="checkbox" id="titleKeep"> Keep</label></div></div>
       <div class="gp-h">Include when generating</div>
       <div id="genChecks"></div>
-      <div class="gp-h">Seed</div>
-      <div class="cl-row seedrow"><input type="text" id="climSeed" spellcheck="false" title="Same seed + same settings = same world"><button id="climDice" title="New random seed">🎲</button>
-        <label title="Keep this seed: Generate and every setting change rebuild the same world"><input type="checkbox" id="climLock"> Lock</label></div>
       <div id="climateBox"></div>
       <div id="civReport" title="Result of the last history simulation"></div>
       <div class="gp-f"><button id="genAll">All</button><button id="genNone">Land only</button><button id="climReset" title="Climate settings back to defaults">Reset climate</button><button id="genGo" class="primary">✦ Generate</button></div>
@@ -1790,7 +1805,7 @@ function fitZoom() {
 }
 function afterLoad() {
   if (!THEMES[map.theme]) map.theme = 'haunt';
-  map._merged = null; resolved.clear(); $('#cols').value = map.cols; $('#rows').value = map.rows;
+  map._merged = null; resolved.clear(); $('#cols').value = map.cols; $('#rows').value = map.rows; syncGenSize(); syncTitle();
   buildPalette(); buildThemes(); buildColorEditor(); layout(); autosave();
   if (edItem) edSync();
 }
@@ -2013,7 +2028,8 @@ const SEED_WORDS = ['ash','bog','cove','dusk','ember','fen','gale','haze','isle'
 const newSeed = () => SEED_WORDS[(Math.random() * SEED_WORDS.length) | 0] + '-' + ((Math.random() * 9000 + 1000) | 0);
 function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (!keepSeed) { climate.seed = newSeed(); saveClimate(); }
-  const m = newState(map.cols, map.rows, map.theme); m.custom = { ...map.custom }; m.glyphs = map.glyphs; map = m;
+  const size = genSize(), oldTitle = ((titleLabel() || {}).text) || '';
+  const m = newState(size[0], size[1], map.theme); m.custom = { ...map.custom }; m.glyphs = map.glyphs; map = m;
   const cols = m.cols, rows = m.rows, n = cols * rows;
   const W = WorldGen.generate(cols, rows, climate); lastWorld = W;
   const LK = W.lake, land = W.land.map((v, i) => v && LK[i] !== 1 ? 1 : 0);   // lake water is not land
@@ -2373,8 +2389,31 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     });
   }
   if (o.compass) m.markers.push({ id: 'compass', x: 1, y: 1, t: 0 });
-  const names = ['UNCHARTED\nISLE', 'BLASTED\nISLE', 'THE MIGHTY\nHAUNT', 'LONELY\nREACH', 'ISLE OF\nEMBERS', 'GLOOM\nHOLLOW'];
-  if (o.title) m.labels.push({ x: 8, y: (rows - 4) * C, text: names[(R() * names.length) | 0], s: 1, box: true, t: 0 });
+  const keep = o.keepTitle && oldTitle.trim() ? oldTitle : null;
+  if (o.title) m.labels.push({ x: 8, y: (rows - 4) * C, text: keep || mapName(R), s: 1, box: true, t: 0, title: true });
+}
+// random map names: two short lines, like the reference maps (UNCHARTED / ISLE)
+const NAME_A = ['UNCHARTED', 'BLASTED', 'LONELY', 'GLOOM', 'SALT', 'IRON', 'MISTY', 'RAVEN', 'THORN', 'GLASS', 'ASHEN', 'SUNKEN', 'HOWLING', 'AMBER', 'FROST', 'BITTER', 'SILENT', 'EMBER'];
+const NAME_B = ['ISLE', 'REACH', 'HOLLOW', 'HAUNT', 'KEEP', 'SHORE', 'MARCH', 'FELLS', 'WASTES', 'DEEP', 'COAST', 'REALM', 'DOWNS', 'MOOR'];
+function mapName(rnd = Math.random) {
+  const r = rnd();
+  if (r < 0.15) return 'THE MIGHTY\n' + NAME_B[(rnd() * NAME_B.length) | 0];
+  if (r < 0.3) return 'ISLE OF\n' + ['EMBERS', 'BONES', 'MIST', 'GLASS', 'THORNS', 'RAVENS'][(rnd() * 6) | 0];
+  return NAME_A[(rnd() * NAME_A.length) | 0] + '\n' + NAME_B[(rnd() * NAME_B.length) | 0];
+}
+// the map's title label: the one the generator made, else a boxed label in the bottom-left corner
+function titleLabel() {
+  return map.labels.find(L => L.title) || map.labels.find(L => L.box && L.x < 12 * C && L.y >= (map.rows - 6) * C);
+}
+function syncTitle() { const L = titleLabel(); $('#genTitle').value = L ? L.text : ''; $('#titleKeep').checked = !!genOpts.keepTitle; }
+function setTitle(text, undoable) {
+  text = text.toUpperCase().replace(/\r/g, '').split('\n').slice(0, 3).join('\n');
+  let L = titleLabel();
+  if (undoable) pushUndo();
+  if (!text.trim()) { if (L) map.labels.splice(map.labels.indexOf(L), 1); }
+  else if (L) { L.text = text; L.title = true; }
+  else map.labels.push({ x: 8, y: (map.rows - 4) * C, text, s: 1, box: true, t: 0, title: true });
+  needRender = true; autosave();
 }
 function civReport() {
   const el = $('#civReport'), c = lastWorld && lastWorld.civ; if (!el) return;
@@ -2385,7 +2424,24 @@ function civReport() {
   if (c.baseline) t += ` <b>Baseline</b> with temperature off: people average ${c.baseline.popTemp.toFixed(1)} °C, ${c.baseline.nations} nation${c.baseline.nations === 1 ? '' : 's'}. ${Math.abs(c.popTemp - c.baseline.popTemp) < 0.5 ? 'Temperature adds little here.' : 'The temperature band is shaping where people live.'}`;
   el.innerHTML = t;
 }
-function regenerate(keepSeed) { pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); civReport(); }
+function regenerate(keepSeed) {
+  const was = map.cols + 'x' + map.rows;
+  pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); civReport();
+  if (map.cols + 'x' + map.rows !== was) fitZoom();                  // a new size: fit it to the window
+}
+// map size for the generator (the dropdown's Map size row); starts at the current map's size
+function genSize() {
+  const c = Math.max(16, Math.min(256, Math.round(+$('#genCols').value) || map.cols));
+  const r = Math.max(16, Math.min(256, Math.round(+$('#genRows').value) || map.rows));
+  return [c, r];
+}
+function syncGenSize() {
+  $('#genCols').value = map.cols; $('#genRows').value = map.rows;
+  const v = map.cols + 'x' + map.rows, sel = $('#genSize');
+  sel.value = [...sel.options].some(o => o.value === v) ? v : 'custom';
+}
+$('#genSize').onchange = e => { if (e.target.value === 'custom') { $('#genCols').focus(); return; } const [c, r] = e.target.value.split('x'); $('#genCols').value = c; $('#genRows').value = r; };
+for (const id of ['#genCols', '#genRows']) $(id).oninput = () => { const v = $('#genCols').value + 'x' + $('#genRows').value, sel = $('#genSize'); sel.value = [...sel.options].some(o => o.value === v) ? v : 'custom'; };
 $('#gen').onclick = () => regenerate(climate.lockSeed);
 
 /* ---------------- generator panel: features + climate settings ---------------- */
@@ -2505,12 +2561,18 @@ function syncClimateUI() {
   $('#climSeed').onchange = e => { climate.seed = e.target.value.trim() || newSeed(); saveClimate(); regenerate(true); };
   $('#climDice').onclick = () => { climate.seed = newSeed(); saveClimate(); regenerate(true); };
   $('#climLock').onchange = e => { climate.lockSeed = e.target.checked; saveClimate(); };
+  let titleUndo = true;
+  $('#genTitle').onfocus = () => { titleUndo = true; };
+  $('#genTitle').oninput = e => { setTitle(e.target.value, titleUndo); titleUndo = false; };    // one undo step per edit session
+  $('#genTitle').onblur = () => syncTitle();
+  $('#titleDice').onclick = () => { setTitle(mapName(), true); syncTitle(); };
+  $('#titleKeep').onchange = e => { genOpts.keepTitle = e.target.checked; try { localStorage.setItem('lofimap.genopts', JSON.stringify(genOpts)); } catch (err) {} };
   $('#climReset').onclick = () => {
     const { seed, lockSeed } = climate; climate = Object.assign({}, WorldGen.DEFAULTS, { seed, lockSeed });
     saveClimate(); syncClimateUI(); live();
   };
   syncClimateUI();
-  $('#genOptsBtn').onclick = e => { e.stopPropagation(); panel.hidden = !panel.hidden; };
+  $('#genOptsBtn').onclick = e => { e.stopPropagation(); panel.hidden = !panel.hidden; if (!panel.hidden) syncTitle(); };
   $('#genAll').onclick = () => { GEN_OPTS.forEach(([k]) => genOpts[k] = true); save(); draw(); live(); };
   $('#genNone').onclick = () => { GEN_OPTS.forEach(([k]) => genOpts[k] = false); save(); draw(); live(); };
   $('#genGo').onclick = () => regenerate(climate.lockSeed);
