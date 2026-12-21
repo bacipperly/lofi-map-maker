@@ -165,6 +165,7 @@ summary button{padding:1px 6px;font-size:10px}
         <option value="96x72">Large · 96 × 72</option><option value="128x96">Huge · 128 × 96</option>
         <option value="custom">Custom</option></select>
         <input type="number" id="genCols" min="16" max="256" title="Width in cells"> × <input type="number" id="genRows" min="16" max="256" title="Height in cells"></div></div>
+      <div class="maprow"><span></span><div class="sizerow"><button id="resizeBtn" title="Crop or extend the current map to this size without regenerating it">Resize this map</button><span>cells are 8×8 px</span></div></div>
       <div class="maprow"><span>Seed</span><div class="seedrow2"><input type="text" id="climSeed" spellcheck="false" title="Same seed + same settings = same world"><button id="climDice" title="New random seed">🎲</button>
         <label title="Keep this seed: Generate and every setting change rebuild the same world"><input type="checkbox" id="climLock"> Lock</label></div></div>
       <div class="maprow"><span>Title</span><div class="seedrow2"><textarea id="genTitle" rows="2" spellcheck="false" placeholder="No title" title="The title box in the bottom-left corner. Enter starts a second line. Empty removes it."></textarea><button id="titleDice" title="New random name">🎲</button>
@@ -188,6 +189,7 @@ summary button{padding:1px 6px;font-size:10px}
     </div>
   </span>
   <span class="flex"></span>
+  <button id="keysBtn" title="Keyboard &amp; mouse&#10;B paint · E erase · G fill · I pick · T text · V move&#10;[ ] brush size · H grid&#10;Space + drag or middle-drag: pan&#10;⌘/Ctrl + wheel: zoom · right-drag: erase&#10;⌘/Ctrl+Z undo · ⇧⌘/Ctrl+Z redo&#10;Your map autosaves in this browser." aria-label="Keyboard shortcuts">?</button>
   <button id="newBtn">New</button>
   <button id="openBtn">Open…</button>
   <button id="saveBtn">Save</button>
@@ -214,6 +216,13 @@ summary button{padding:1px 6px;font-size:10px}
   <div class="row"><label>Density</label><input type="range" id="density" min="5" max="100" value="70"><output id="densOut">70%</output></div>
   <div class="row"><label>Erase</label><select id="eraseTarget" style="flex:1">
     <option value="all">Everything</option><option value="terrain">Terrain only</option><option value="ground">Ground only</option><option value="paths">Roads &amp; rivers only</option><option value="border">Borders only</option><option value="objects">Markers &amp; labels only</option></select></div>
+  <div id="textOpts" hidden>
+    <textarea id="labelText" placeholder="Label text (Enter = new line)">THE MIGHTY
+HAUNT</textarea>
+    <div class="row"><label>Scale</label><select id="labelScale"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
+      <label style="min-width:0"><input type="checkbox" id="labelBox" checked> Box</label></div>
+    <p class="hint">Click the map to place this label. Click a label to edit it (empty deletes it). The Move tool drags labels.</p>
+  </div>
   <div class="row"><label>Color</label><input type="checkbox" id="tintOn"><input type="color" id="tint" value="#ff5a5a"><span class="hint" style="margin:0">custom colour (else theme)</span></div>
 
   <h2>Ground</h2><div class="grid" id="g-ground"></div>
@@ -223,26 +232,6 @@ summary button{padding:1px 6px;font-size:10px}
   <p class="hint">Drag to draw — segments auto-connect. Crossing a river with a road makes a bridge.</p>
   <h2>Markers</h2><div class="grid" id="g-marker"></div>
 
-  <h2>Text</h2>
-  <textarea id="labelText" placeholder="THE MIGHTY&#10;HAUNT">THE MIGHTY
-HAUNT</textarea>
-  <div class="row"><label>Scale</label><select id="labelScale"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
-    <label style="min-width:0"><input type="checkbox" id="labelBox" checked> Box</label></div>
-  <p class="hint">Text tool: click the map to place. Click an existing label to edit (empty = delete). Move tool drags labels &amp; markers.</p>
-
-
-  <h2>Map size</h2>
-  <div class="row"><input type="number" id="cols" min="8" max="256"> × <input type="number" id="rows" min="8" max="256"> <button id="resizeBtn">Resize</button></div>
-  <p class="hint">Cells are 8×8 pixels.</p>
-
-  <h2>Keys</h2>
-  <div class="keys">
-    <b>[</b> <b>]</b> brush size · <b>H</b> grid<br>
-    <b>Space</b>+drag or middle-drag to pan<br>
-    <b>⌘/Ctrl</b>+wheel zoom · right-drag erases<br>
-    <b>⌘/Ctrl+Z</b> undo · <b>⇧</b> redo<br>
-    Your map autosaves in this browser.
-  </div>
   </div>
   <div id="tabViews" hidden>
     <h2>Layers</h2>
@@ -1279,8 +1268,13 @@ function cloneState(s) {
 let map = newState(64, 48, 'haunt');
 let undoStack = [], redoStack = [];
 function pushUndo() { undoStack.push(cloneState(map)); if (undoStack.length > 80) undoStack.shift(); redoStack = []; }
-function undo() { if (!undoStack.length) return; redoStack.push(cloneState(map)); map = undoStack.pop(); afterLoad(); }
-function redo() { if (!redoStack.length) return; undoStack.push(cloneState(map)); map = redoStack.pop(); afterLoad(); }
+function swapState(from, to) {
+  if (!from.length) return; const was = map.cols + 'x' + map.rows;
+  to.push(cloneState(map)); map = from.pop(); afterLoad();
+  if (map.cols + 'x' + map.rows !== was) fitZoom();                 // undoing a resize or a new map size: refit
+}
+function undo() { swapState(undoStack, redoStack); }
+function redo() { swapState(redoStack, undoStack); }
 
 const b64 = a => { let s = ''; for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); };
 const ub64 = (str, n) => { const s = atob(str), a = new Uint8Array(n); for (let i = 0; i < Math.min(n, s.length); i++) a[i] = s.charCodeAt(i); return a; };
@@ -1766,6 +1760,7 @@ function buildPalette() {
   highlight();
 }
 function highlight() {
+  $('#textOpts').hidden = tool !== 'text';
   itemEls.forEach((b, it) => b.classList.toggle('on', it === cur));
   document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === tool));
   view.classList.toggle('move', tool === 'move');
@@ -1864,7 +1859,7 @@ function fitZoom() {
 }
 function afterLoad() {
   if (!THEMES[map.theme]) map.theme = 'haunt';
-  map._merged = null; resolved.clear(); $('#cols').value = map.cols; $('#rows').value = map.rows; syncGenSize(); syncTitle(); if (map.gen && !worldReady()) { rebuildWorld(); civReport(); } if ($('#viewStack').children.length) viewNote();
+  map._merged = null; resolved.clear(); syncGenSize(); syncTitle(); if (map.gen && !worldReady()) { rebuildWorld(); civReport(); } if ($('#viewStack').children.length) viewNote();
   buildPalette(); buildThemes(); buildColorEditor(); layout(); autosave();
   if (edItem) edSync();
 }
@@ -1875,7 +1870,7 @@ $('#gridBtn').onclick = () => { showGrid = !showGrid; $('#gridBtn').classList.to
 $('#undo').onclick = undo; $('#redo').onclick = redo;
 
 $('#resizeBtn').onclick = () => {
-  const c = Math.max(8, Math.min(256, +$('#cols').value || 64)), r = Math.max(8, Math.min(256, +$('#rows').value || 48));
+  const c = Math.max(8, Math.min(256, +$('#genCols').value || map.cols)), r = Math.max(8, Math.min(256, +$('#genRows').value || map.rows));
   pushUndo();
   const o = map, n = newState(c, r, o.theme); n.custom = { ...o.custom }; n.glyphs = o.glyphs;
   for (let y = 0; y < Math.min(r, o.rows); y++) for (let x = 0; x < Math.min(c, o.cols); x++) {
@@ -1884,7 +1879,7 @@ $('#resizeBtn').onclick = () => {
     PATHS.forEach(p => n.paths[p.id][b] = o.paths[p.id][a]);
   }
   n.markers = o.markers.filter(m => m.x < c && m.y < r); n.labels = o.labels; n.tints = o.tints;
-  map = n; afterLoad();
+  map = n; afterLoad(); fitZoom();
 };
 $('#newBtn').onclick = () => {
   if (!confirm('Start a blank map? (You can still undo.)')) return;
