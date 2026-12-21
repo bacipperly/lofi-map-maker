@@ -88,6 +88,11 @@ summary button{padding:1px 6px;font-size:10px}
 .seedrow input[type=text]{grid-column:auto}
 #genPanel details summary{margin-top:10px}
 #genPanel[hidden]{display:none}
+.themewrap{position:relative;display:inline-flex}
+#themeBtn{display:inline-flex;align-items:center;gap:6px}
+#themeSw{width:12px;height:12px;display:block;border:1px solid #555;border-radius:2px}
+#themePanel{position:absolute;top:calc(100% + 6px);left:0;z-index:20;background:var(--panel);border:1px solid #333;border-radius:5px;box-shadow:0 12px 40px #000;padding:10px 12px;width:330px;max-height:calc(100vh - 64px);overflow:auto}
+#themePanel[hidden]{display:none}
 .gp-h{font-size:10px;letter-spacing:2px;color:var(--dim);text-transform:uppercase;margin-bottom:6px}
 #genChecks label{display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer}
 #genChecks label input{accent-color:var(--acc)}
@@ -130,6 +135,17 @@ summary button{padding:1px 6px;font-size:10px}
       <div class="gp-f"><button id="genAll">All</button><button id="genNone">Land only</button><button id="climReset" title="Climate settings back to defaults">Reset climate</button><button id="genGo" class="primary">✦ Generate</button></div>
     </div>
   </span>
+  <span class="themewrap">
+    <button id="themeBtn" title="Colour theme"><i id="themeSw"></i><span id="themeName">Theme</span> ▾</button>
+    <div id="themePanel" hidden>
+      <div class="gp-h">Colour theme</div>
+      <div class="themes" id="themes"></div>
+      <details id="colorEdit">
+        <summary>▸ Edit colours <button id="resetColors" title="Back to this theme's colours">Reset</button></summary>
+        <div id="colorList"></div>
+      </details>
+    </div>
+  </span>
   <span class="flex"></span>
   <button id="newBtn">New</button>
   <button id="openBtn">Open…</button>
@@ -141,12 +157,6 @@ summary button{padding:1px 6px;font-size:10px}
 </header>
 
 <aside>
-  <h2>Color theme</h2>
-  <div class="themes" id="themes"></div>
-  <details id="colorEdit">
-    <summary>▸ Edit colours <button id="resetColors" title="Back to this theme's colours">Reset</button></summary>
-    <div id="colorList"></div>
-  </details>
   <h2>Tools</h2>
   <div class="tools" id="tools">
     <button data-tool="draw">Paint<kbd>B</kbd></button>
@@ -641,7 +651,7 @@ const THEMES = {
     jungle:'#1f8a3a', acacia:'#c8a23a', mesa:'#d0602a', ice:'#a8dcff',
     field:'#5b4632', fence:'#5b4632', mushroom:'#d8283a', stem:'#4a78d8', flower:'#e68fae', building:'#d8d8d8', roof:'#b06a2c',
     grave:'#8a8fa0', ruin:'#8a8a8a', road:'#ffffff', trail:'#ffffff', river:'#3b8fe8', wall:'#9a9a9a', rail:'#b0b0b0', border:'#c4252f',
-    star:'#f5d63a', danger:'#d8283a', heart:'#ffffff', gold:'#f5d63a', label:'#ffffff' },
+    star:'#f5d63a', danger:'#d8283a', heart:'#ffffff', gold:'#f5d63a', label:'#ffffff', searoute:'#7fb8ff', magic:'#b86bff' },
   blasted: mono('Blasted Isle', '#000000', '#a5662d', '#a5662d', '#a5662d', '#000000'),
   castles: mono('Close Castles', '#fcf4dc', '#121212', '#a39f93', '#6b685f', null,
     { landDither:'#54514a', frame:'#121212', label:'#121212' }),
@@ -654,7 +664,7 @@ const THEMES = {
     jungle:'#2f5a2a', acacia:'#8a7a32', mesa:'#9a4a26', ice:'#6f9ab8',
     field:'#a8884a', fence:'#6b4a2a', mushroom:'#b8342e', stem:'#7a5a3a', flower:'#c0506a', building:'#3a2a1c', roof:'#a8432a',
     grave:'#5a5a5a', ruin:'#6f6a60', road:'#3a2a1c', trail:'#3a2a1c', river:'#3d6f9e', wall:'#5a4a3a', rail:'#3a2a1c', border:'#a8322a',
-    star:'#c8901a', danger:'#a8322a', heart:'#a8322a', gold:'#c8901a', label:'#3a2a1c' },
+    star:'#c8901a', danger:'#a8322a', heart:'#a8322a', gold:'#c8901a', label:'#3a2a1c', searoute:'#3d6f9e', magic:'#7a3a8a' },
   paper: mono('Paper', '#f7efd9', '#161616', '#cfc6ad', '#8f8873'),
   blueprint: mono('Blueprint', '#173669', '#dce8ff', '#21498a', '#4a72b4'),
   phosphor: mono('Phosphor CRT', '#040a05', '#41ff74', '#0e2c15', '#1f7a35'),
@@ -798,6 +808,8 @@ const PATHS = [
   { kind:'path', id:'rail',   name:'Railway',    color:'rail',   w:4, back:1, keep:(c, a) => c === 0 || c === 3 || a === 1 || a === 5 },
   { kind:'path', id:'wall',   name:'Wall',       color:'wall',   w:2, back:1, keep:(c, a) => a !== 2 && a !== 5 },
   { kind:'path', id:'border', name:'Border',     color:'border', w:1, back:0, keep:(c, a) => a % 2 === 0 },
+  { kind:'path', id:'tunnel', name:'Tunnel',     color:'tunnel', w:4, back:1, keep:(c, a) => (c === 0 || c === 3) && a % 4 !== 3 },
+  { kind:'path', id:'sea',    name:'Sea route',  color:'searoute', w:1, back:0, keep:(c, a) => a % 4 < 2 },
 ];
 
 function makeCompass() {
@@ -847,6 +859,14 @@ const MARKERS = [
     '......1..1......','1.1..111111..1.1','111..111111..111','111..11..11..111','111..111111..111','1111111111111111',
     '1111111111111111','11.1111111111.11','1111111..1111111','111111....111111','111111....111111','111111....111111']),
   MK('compass','Compass','ink', makeCompass()),
+  MK('mine','Mine','ink','.11..11. 1.1..1.1 ...11... ...11... ..1..1.. .1....1. 1......1 ........'),
+  MK('dragon','Dragon','danger','1..11..1 11.11.11 11111111 .111111. ..1111.. ...11... ....1... ...1....'),
+  MK('inn','Inn','ink','........ .1111... 111111.. .1111.1. .1111..1 .1111.1. .1111... ........'),
+  MK('windmill','Windmill','ink','1.....1. .1...1.. ..1.1... ..111... .1.1.1.. 1.111.1. ..111... ..111...'),
+  MK('portal','Portal','magic','..1111.. .1....1. 1..11..1 1.1..1.1 1.1..1.1 1..11..1 .1....1. ..1111..'),
+  MK('sign','Signpost','ink','...1.... 111111.. 1111111. 111111.. ...1.... ...1.... ...1.... ..111...'),
+  MK('well','Well','ink','..1111.. .111111. .1....1. .1..1.1. 11111111 1.1.1.11 11111111 ........'),
+  MK('temple','Temple','ink','...11... .111111. 11111111 1.1..1.1 1.1..1.1 1.1..1.1 11111111 ........'),
 ];
 const MARKER_BY = {}; MARKERS.forEach(m => MARKER_BY[m.id] = m);
 
@@ -1322,8 +1342,8 @@ const COLOR_GROUPS = [
     ['jungle','Jungle'],['acacia','Savanna trees'],['deadtree','Dead wood'],['grass','Grass'],['swamp','Swamp'],['desert','Desert'],['cactus','Cactus'],['mesa','Badlands'],['ice','Ice'],['water','Water'],['lava','Lava'],
     ['field','Crops'],['fence','Fences'],['mushroom','Mushroom'],['stem','Stems'],['flower','Flowers']]],
   ['Settlements', [['building','Buildings'],['roof','Roofs'],['grave','Graves'],['ruin','Ruins']]],
-  ['Roads & rivers', [['road','Road'],['trail','Trail'],['river','River'],['wall','Wall'],['rail','Railway'],['border','Border']]],
-  ['Markers', [['star','Stars'],['danger','Danger'],['heart','Hearts'],['gold','Gold']]],
+  ['Roads & rivers', [['road','Road'],['trail','Trail'],['river','River'],['wall','Wall'],['rail','Railway'],['border','Border'],['tunnel','Tunnel'],['searoute','Sea route']]],
+  ['Markers', [['star','Stars'],['danger','Danger'],['heart','Hearts'],['gold','Gold'],['magic','Magic']]],
 ];
 const hex6 = c => /^#[0-9a-f]{3}$/i.test(c) ? '#' + [...c.slice(1)].map(h => h + h).join('') : c;
 function themeChanged(rebuildEditor) {
@@ -1347,7 +1367,12 @@ function buildThemes() {
     b.onclick = () => { if (k === map.theme && !Object.keys(map.custom).length) return; pushUndo(); map.theme = k; map.custom = {}; themeChanged(true); };
     el.appendChild(b);
   }
+  const T = TH();
+  $('#themeName').textContent = THEMES[map.theme].name + (Object.keys(map.custom).length ? ' *' : '');
+  $('#themeSw').style.background = `linear-gradient(135deg, ${T.bg} 50%, ${T.land === T.bg ? T.ink : T.land} 50%)`;
 }
+$('#themeBtn').onclick = e => { e.stopPropagation(); $('#themePanel').hidden = !$('#themePanel').hidden; };
+document.addEventListener('pointerdown', e => { if (!$('#themePanel').hidden && !e.target.closest('.themewrap')) $('#themePanel').hidden = true; });
 function buildColorEditor() {
   const el = $('#colorList'); el.innerHTML = '';
   const T = TH(), base = THEMES[map.theme] || THEMES.haunt;
@@ -1595,7 +1620,7 @@ $('#editGlyphBtn').onclick = () => openEditor(cur);
 const GEN_OPTS = [
   ['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland'],
   ['shore', 'Shoreline dither'], ['waves', 'Ocean waves'], ['settle', 'Villages & castle'], ['roads', 'Roads & trails'],
-  ['rivers', 'Rivers'], ['poi', 'Points of interest (skulls, star, X)'], ['compass', 'Compass'], ['title', 'Title label'],
+  ['rivers', 'Rivers'], ['poi', 'Points of interest (mine, dragon, inn, skulls…)'], ['sea', 'Sea routes & boats'], ['compass', 'Compass'], ['title', 'Title label'],
 ];
 let genOpts = Object.fromEntries(GEN_OPTS.map(([k]) => [k, true]));
 try { Object.assign(genOpts, JSON.parse(localStorage.getItem('lofimap.genopts') || '{}')); } catch (e) {}
@@ -1674,8 +1699,11 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   // rivers need bridges, existing roads are reused, turns cost extra
   const wobble = new Float32Array(n).map(() => R());
   const tcost = { pines: 2.5, trees: 2, palms: 1.5, jungle: 3.5, acacia: 0.8, mesa: 3, ice: 1.5, swamp: 3, desert: 0.6, hills: 1.2, mountains: 5, rocky: 1.5, snow: 1, volcano: 20, village: 0 };
+  // roads may bore through the highest rock (peaks) as tunnels: dear, so only where the detour is worse
+  const rock = j => H[j] > cs.peakLine;
   const cellCost = (j, type) => {
-    if (!land[j] || H[j] > cs.peakLine) return Infinity;
+    if (!land[j]) return Infinity;
+    if (rock(j)) return type === 'road' && m.terr[j] !== TERRAIN_BY.volcano.idx ? (m.paths.tunnel[j] ? 2 : 7) : Infinity;
     if (m.paths.road[j]) return 0.25;
     if (type === 'trail' && m.paths.trail[j]) return 0.35;
     let c = 1 + wobble[j] * 0.6;
@@ -1714,11 +1742,11 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       if (type === 'trail') {
         if (wasRoad[j] && wasRoad[j + 1]) continue;
         connect(wasRoad[j] || wasRoad[j + 1] ? 'road' : 'trail', xy(p), xy(q));
-      } else connect(type, xy(p), xy(q));
+      } else connect(type === 'road' && (rock(p) || rock(q)) ? 'tunnel' : type, xy(p), xy(q));
     }
   }
   // network: minimum spanning tree (shortest links first, so later roads join them) + maybe one loop trail
-  const deg = vill.map(() => 0);
+  const deg = vill.map(() => 0); let longest = [];
   if (vill.length > 1) {
     const edges = [], inT = [0], rest = vill.map((_, k) => k).slice(1);
     while (rest.length) {
@@ -1734,7 +1762,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       const d = dist2(vill[p], vill[q]); if (!extra || d < extra[2]) extra = [p, q, d];
     }
     if (o.roads) {
-      edges.sort((x, y) => x[2] - y[2]).forEach(e => lay(route(vill[e[0]], vill[e[1]], 'road'), 'road'));
+      edges.sort((x, y) => x[2] - y[2]).forEach(e => { const p = route(vill[e[0]], vill[e[1]], 'road'); lay(p, 'road'); if (p && p.length > longest.length) longest = p; });
       if (extra && extra[2] < avg * 1.6 && R() < 0.7) lay(route(vill[extra[0]], vill[extra[1]], 'trail'), 'trail');
     }
   }
@@ -1748,10 +1776,67 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     m.markers.push({ id: k === hub ? 'castle' : 'ring', x, y, t: 0 });
   });
   // harbour
+  let harbour = -1;
   if (o.settle && o.roads && vill.length && R() < 0.8) {
     let best = null;
     for (let j = 0; j < n; j++) if (land[j] && W.distWater[j] === 1 && !m.paths.river[j]) for (const v of vill) { const d = dist2(j, v); if (d > 3 && (!best || d < best[2])) best = [j, v, d]; }
-    if (best) { const p = route(best[1], best[0], 'road'); if (p) { lay(p, 'road'); const [x, y] = xy(best[0]); m.markers.push({ id: 'anchor', x, y, t: 0 }); } }
+    if (best) { const p = route(best[1], best[0], 'road'); if (p) { lay(p, 'road'); const [x, y] = xy(best[0]); m.markers.push({ id: 'anchor', x, y, t: 0 }); harbour = best[0]; } }
+  }
+  // sea routes: shipping lanes from the harbour out to sea and to another island
+  if (o.sea && harbour >= 0) seaRoutes();
+  function seaRoutes() {
+    const comp = new Int32Array(n).fill(-1), size = [];
+    for (let s0 = 0; s0 < n; s0++) if (land[s0] && comp[s0] < 0) {
+      const q = [s0], id = size.length; comp[s0] = id; let k = 0;
+      while (q.length) { const c = q.pop(); k++; const x = c % cols, y = (c / cols) | 0;
+        for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (land[j] && comp[j] < 0) { comp[j] = id; q.push(j); } } }
+      size.push(k);
+    }
+    const home = comp[harbour];
+    // keep clear of the compass and title corners
+    const blocked = j => { const x = j % cols, y = (j / cols) | 0; return (o.compass && x < 5 && y < 5) || (o.title && x < 13 && y > rows - 6); };
+    const cost = j => 1 + (W.distLand[j] <= 1 ? 3 : W.distLand[j] === 2 ? 0.8 : 0) + wobble[j] * 0.3;
+    const dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), heap = [];
+    const push = (c, i) => { heap.push([c, i]); let k = heap.length - 1; while (k > 0) { const pk = (k - 1) >> 1; if (heap[pk][0] <= heap[k][0]) break; [heap[pk], heap[k]] = [heap[k], heap[pk]]; k = pk; } };
+    const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let sm = k; if (l < heap.length && heap[l][0] < heap[sm][0]) sm = l; if (r < heap.length && heap[r][0] < heap[sm][0]) sm = r; if (sm === k) break; [heap[sm], heap[k]] = [heap[k], heap[sm]]; k = sm; } } return top; };
+    dist[harbour] = 0; push(0, harbour);
+    while (heap.length) {
+      const [c, i] = pop(); if (c > dist[i]) continue;
+      const x = i % cols, y = (i / cols) | 0;
+      for (const [dx, dy] of D4) {
+        const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+        const j = Y * cols + X; if (land[j] || blocked(j)) continue;
+        const nc = c + cost(j); if (nc < dist[j]) { dist[j] = nc; prev[j] = i; push(nc, j); }
+      }
+    }
+    // direction "out to sea": from the home island's middle through the harbour
+    let cx = 0, cy = 0, cn = 0; for (let i = 0; i < n; i++) if (comp[i] === home) { cx += i % cols; cy += (i / cols) | 0; cn++; }
+    const [hx, hy] = xy(harbour); let vx = hx - cx / cn, vy = hy - cy / cn; const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl;
+    let edge = -1, edgeScore = Infinity, isle = -1, isleLand = -1;
+    for (let j = 0; j < n; j++) {
+      if (dist[j] === Infinity || land[j]) continue;
+      const x = j % cols, y = (j / cols) | 0;
+      if (x === 0 || y === 0 || x === cols - 1 || y === rows - 1) {
+        const ux = x - hx, uy = y - hy, ul = Math.hypot(ux, uy) || 1, sc = dist[j] + (1 - (ux * vx + uy * vy) / ul) * 25;
+        if (sc < edgeScore) { edgeScore = sc; edge = j; }
+      }
+      for (const [dx, dy] of D4) {
+        const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+        const k = Y * cols + X;
+        if (land[k] && comp[k] !== home && size[comp[k]] >= 12 && (isle < 0 || dist[j] < dist[isle])) { isle = j; isleLand = k; }
+      }
+    }
+    const trace = t => { const p = []; for (let i = t; i >= 0; i = prev[i]) p.push(i); return p.reverse(); };
+    const lane = p => {
+      for (let j = 0; j + 1 < p.length; j++) connect('sea', xy(p[j]), xy(p[j + 1]));
+      for (const i of p) if (!land[i]) m.terr[i] = 0;          // clear waves under the lane so it reads
+    };
+    const lanes = [];
+    if (edge >= 0) lanes.push(trace(edge));
+    if (isle >= 0) { const p = trace(isle); p.push(isleLand); lanes.push(p); const [x, y] = xy(isleLand); m.markers.push({ id: 'anchor', x, y, t: 0 }); }
+    lanes.forEach(lane);
+    const far = lanes.sort((a, b) => b.length - a.length)[0];
+    if (far && far.length > 10 && R() < 0.75) { const [x, y] = xy(far[Math.floor(far.length * 0.55)]); m.markers.push({ id: 'boat', x, y, t: 0 }); }
   }
   // points of interest, with dotted trails out to some of them
   if (o.poi) {
@@ -1760,7 +1845,29 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     for (let k = 0; k < 2; k++) { const i = forest(); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'skull', x, y, t: 0 }); pois.push(i); } }
     let i = pick(i => land[i] && H[i] > cs.alpineLine && H[i] < cs.peakLine); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'star', x, y, t: 0 }); pois.unshift(i); }
     i = pick(i => land[i] && W.distWater[i] === 1 && H[i] < 80 && !m.paths.road[i]); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'x', x, y, t: 0 }); }
-    if (o.roads && vill.length) pois.slice(0, 2).forEach(pi => {
+    const free = i => land[i] && !m.paths.road[i] && !m.paths.trail[i] && !m.paths.tunnel[i] && !m.paths.river[i];
+    // mine: in hills or badlands, gets a trail to the nearest village
+    i = pick(i => free(i) && (isBiome(i, 'hills', 'badlands') || (H[i] > cs.hillLine && H[i] < cs.alpineLine)));
+    if (i >= 0 && R() < 0.85) { const [x, y] = xy(i); m.markers.push({ id: 'mine', x, y, t: 0 }); pois.splice(1, 0, i); }
+    // dragon: roosts beside the highest summit (or the volcano)
+    let top = -1; for (const j of landCells) if (top < 0 || H[j] > H[top]) top = j;
+    if (top >= 0 && H[top] > cs.alpineLine && R() < 0.7) {
+      const [tx, ty] = xy(top), near = [];
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+        const X = tx + dx, Y = ty + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows || Math.abs(dx) + Math.abs(dy) < 2) continue;
+        const j = Y * cols + X; if (free(j) && H[j] > cs.alpineLine) near.push(j);
+      }
+      if (near.length) { const [x, y] = xy(near[(R() * near.length) | 0]); m.markers.push({ id: 'dragon', x, y, t: 0 }); }
+    }
+    // inn: halfway along the longest road
+    if (longest.length >= 14) {
+      const mid = longest[longest.length >> 1], [mx, my] = xy(mid);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const X = mx + dx, Y = my + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+        const j = Y * cols + X; if (free(j) && !rock(j)) { m.markers.push({ id: 'inn', x: X, y: Y, t: 0 }); break; }
+      }
+    }
+    if (o.roads && vill.length) pois.slice(0, 3).forEach(pi => {
       const v = vill.reduce((a, b) => dist2(pi, b) < dist2(pi, a) ? b : a);
       lay(route(v, pi, 'trail'), 'trail');
     });
