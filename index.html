@@ -1564,6 +1564,38 @@ function pathImg(p, mask, col, back, taper = 0) {
   }
   pcache.set(key, cv); return cv;
 }
+// the end of a river: kind 's' a spring (a little pool where it rises), 'm' a mouth (the river fans
+// out into the sea or a lake on side wd; a wide river splits round a sandbar into a small delta),
+// 'e' the map's edge (it runs on off the map). arm = the one direction the river leaves this cell by.
+function riverEndImg(p, arm, kind, wd, col, back) {
+  const key = 'end|' + p.id + '|' + arm + '|' + kind + '|' + wd + '|' + col + '|' + back + '|' + (diagPaths ? 1 : 0);
+  let cv = pcache.get(key); if (cv) return cv;
+  cv = mkCanvas(C, C); const x = cv.getContext('2d'), wide = p.w > 2;
+  if (kind === 'e' || kind === 'm') x.drawImage(pathImg(p, arm | wd, col, back), 0, 0);
+  else x.drawImage(pathImg(p, arm, col, back), 0, 0);
+  // (u, v): u across the river, v = distance from the edge on side d; turned to the cell's own x, y
+  const at = (d, u, v) => d === N ? [u, v] : d === S ? [u, 7 - v] : d === W ? [v, u] : [7 - v, u];
+  const px = (d, u, v, c) => { const [X, Y] = at(d, u, v); if (c) { x.fillStyle = c; x.fillRect(X, Y, 1, 1); } else x.clearRect(X, Y, 1, 1); };
+  if (kind === 'm') {
+    // the banks open out over the last pixels before the water
+    const fan = wide ? [[0, 7], [0, 7], [1, 6], [1, 6]] : [[0, 7], [1, 6], [2, 5]];
+    fan.forEach(([a, b], v) => {
+      if (back && a > 0) { px(wd, a - 1, v, back); px(wd, b + 1, v, back); }
+      for (let u = a; u <= b; u++) px(wd, u, v, col);
+    });
+    if (wide) for (const [u, v] of [[3, 0], [4, 0], [3, 1], [4, 1]]) px(wd, u, v, back || null);
+  } else if (kind === 's') {
+    // a ring pool where the river rises (the same from every side), haloed like the river's banks,
+    // with the river running out of it on side arm
+    const ring = wide ? [[2,1],[3,1],[4,1],[5,1],[1,2],[6,2],[1,3],[6,3],[1,4],[6,4],[1,5],[6,5],[2,6],[3,6],[4,6],[5,6]]
+                      : [[3,2],[4,2],[2,3],[5,3],[2,4],[5,4],[3,5],[4,5]];
+    const lo = wide ? 1 : 2, hi = 7 - lo, mid = wide ? [2, 3, 4, 5] : [3, 4];
+    const pad = wide ? 0 : 1; x.fillStyle = back; x.fillRect(lo - pad, lo - pad, hi - lo + 1 + 2 * pad, hi - lo + 1 + 2 * pad);   // clears the river's stub out of the pool
+    x.fillStyle = col; for (const [u, v] of ring) x.fillRect(u, v, 1, 1);
+    for (let v = 0; v < lo; v++) for (const u of mid) px(arm, u, v, col);
+  }
+  pcache.set(key, cv); return cv;
+}
 // bridge: where a road, trail or railway crosses a river (or canal) straight on, a deck spans the
 // water with a parapet on each side. across = the road runs N-S (true) or E-W; wr = water width in px
 function bridgeImg(p, ns, wr, col, back) {
@@ -1602,6 +1634,27 @@ function drawLabel(c, L, T) {
   drawText(c, L.text, b.x + b.pad, b.y + b.pad, s, col);
 }
 
+// a river cell with one arm that meets nothing else: where it rises (a spring), where it meets
+// the sea or a lake (a mouth, opening towards the water: straight ahead first, else to a side),
+// or where it runs off the map. Returns [kind, side] or null.
+const WATERY = new Set(['water', 'deep', 'lake']);
+function riverEnd(m, id, i) {
+  const d = m.paths[id][i] & 15; if (!d || (d & (d - 1))) return null;
+  if (m.paths.canal[i] || (id === 'river' ? m.paths.wriver[i] : m.paths.river[i])) return null;
+  const cols = m.cols, x = i % cols, y = (i / cols) | 0;
+  const look = dir => {
+    const X = x + (dir === E) - (dir === W), Y = y + (dir === S) - (dir === N);
+    if (X < 0 || Y < 0 || X >= cols || Y >= m.rows) return 'off';
+    const j = Y * cols + X, g = m.ground[j], t = m.terr[j] && TERRAIN[m.terr[j] - 1];
+    return (t && WATERY.has(t.id)) || (g !== 1 && g !== 5) ? 'water' : 'land';
+  };
+  const ahead = { 1: S, 2: W, 4: N, 8: E }[d];
+  const a = look(ahead);
+  if (a === 'off') return ['e', ahead];
+  if (a === 'water') return ['m', ahead];
+  for (const s of (d & (N | S)) ? [W, E] : [N, S]) if (look(s) === 'water') return ['m', s];
+  return ['s', 0];
+}
 const nat = mkCanvas(1, 1), nx = nat.getContext('2d');
 const view = $('#view'), dx = view.getContext('2d');
 function render() {
@@ -1624,7 +1677,9 @@ function render() {
       if (!a[i]) continue;
       const solid = m.ground[i] === 1, x = i % cols, y = (i / cols) | 0;
       const taper = p.id === 'wriver' ? m.paths.river[i] & 15 & ~a[i] : 0;
-      nx.drawImage(pathImg(p, a[i], colorFor(p.color, solid, 0), solid ? T.land : T.bg, taper), x * C, y * C);
+      const end = (p.id === 'river' || p.id === 'wriver') && !taper ? riverEnd(m, p.id, i) : null;
+      if (end) nx.drawImage(riverEndImg(p, a[i] & 15, end[0], end[1], colorFor(p.color, solid, 0), solid ? T.land : T.bg), x * C, y * C);
+      else nx.drawImage(pathImg(p, a[i], colorFor(p.color, solid, 0), solid ? T.land : T.bg, taper), x * C, y * C);
     }
   }
   // bridges: a road, trail or railway crossing a river or canal straight on (a turn or a run along
