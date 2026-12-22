@@ -239,6 +239,9 @@ HAUNT</textarea>
     <div id="viewNote" class="hint"></div>
     <div id="viewStack"></div>
     <div class="row"><button id="viewsMapOnly" style="flex:1">Map only</button><button id="viewsReset" style="flex:1">Reset layers</button></div>
+    <h2>Paths</h2>
+    <label class="row" style="gap:6px"><input type="checkbox" id="diagPaths"> Diagonal corners</label>
+    <p class="hint">Where a river, road, border or other path turns, draw it as a slanted line instead of a square corner. Stair-step routes become smooth diagonals. Only the drawing changes: untick to get square corners back.</p>
     <h2>Blends</h2>
     <p class="hint"><b>Normal</b> covers what's below. <b>Multiply</b> darkens: lay elevation or nations over the map and still see the glyphs. <b>Screen</b> lightens. <b>Overlay</b> boosts contrast.</p>
   </div>
@@ -1303,7 +1306,7 @@ let saveTimer = 0;
 function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('lofimap.v1', JSON.stringify(serialize(map))); } catch (e) {} }, 400); }
 
 /* ---------------- UI state ---------------- */
-let tool = 'draw', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
+let tool = 'pick', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
 const TH = () => map._merged || (map._merged = (t => { if (!t.canal) t.canal = t.river; if (!t.aqueduct) t.aqueduct = t.wall || t.ink; return t; })(Object.assign({}, THEMES[map.theme] || THEMES.haunt, map.custom || {})));
 function addTint(hex) {
   let i = map.tints.indexOf(hex);
@@ -1336,6 +1339,7 @@ const defaultGlyphs = it => it.kind === 'terrain' ? it.glyphs : [it.glyph];
 
 /* ---------------- rendering ---------------- */
 const gcache = new Map(), pcache = new Map();
+let diagPaths = localStorage.getItem('lofimap.diag') !== '0';     // draw two-arm corners as diagonals
 function glyphImg(gl, c1, c2, outline) {
   const key = gl.id + '|' + c1 + '|' + c2 + '|' + (outline || '');
   let cv = gcache.get(key); if (cv) return cv;
@@ -1358,10 +1362,27 @@ function glyphImg(gl, c1, c2, outline) {
 // taper: directions (N/E/S/W bits) where a narrower river enters this wide river's cell
 // without a wide arm; the wide hub is chamfered on those sides so the banks widen diagonally
 function pathImg(p, mask, col, back, taper = 0) {
-  const key = p.id + '|' + mask + '|' + col + '|' + back + '|' + taper;
+  const key = p.id + '|' + mask + '|' + col + '|' + back + '|' + taper + '|' + (diagPaths ? 1 : 0);
   let cv = pcache.get(key); if (cv) return cv;
   cv = mkCanvas(C, C); const x = cv.getContext('2d');
   const w = p.w, o = 4 - Math.ceil(w / 2), d = mask & 15;
+  // diagonal corner: a band from one edge's arm to the other's. Each corner is turned into the
+  // N+E frame (u, v), where the ideal centre line u - v = 4 runs from the top arm's middle to the
+  // right arm's. The band is centred on that line, so the rotated corners all sit on the same global
+  // diagonals and a stair-step route draws as one unbroken slant. Rows are w + 1 pixels across for
+  // even widths, which keeps the slanted line as thick to the eye as the straight one.
+  const frame = { 3: (X, Y) => [X, Y], 6: (X, Y) => [Y, 7 - X], 12: (X, Y) => [7 - X, 7 - Y], 9: (X, Y) => [7 - Y, X] }[d];
+  if (diagPaths && frame && !(taper & 15)) {
+    const band = (lo, hi, fn) => { for (let yy = 0; yy < 8; yy++) for (let xx = 0; xx < 8; xx++) { const [u, v] = frame(xx, yy), q = u - v; if (q >= lo && q <= hi) fn(xx, yy, q, u, v); } };
+    const h = w >> 1, lo = 4 - h, hi = 4 + h, r = hi - lo;
+    if (p.back && back) { x.fillStyle = back; band(lo - 1, hi + 1, (xx, yy) => x.fillRect(xx, yy, 1, 1)); }
+    x.fillStyle = col;
+    // cross position scaled back to the brush's own 0..w-1, so rails, canal banks and tunnel walls land on the edges
+    // dashes and bars repeat by pixel row: every slant moves one row per pixel, the patterns repeat every 4
+    // or 8 rows, and straight N-S arms count rows the same way, so dashes stay evenly spaced across cells
+    band(lo, hi, (xx, yy, q, u, v) => { const c = r ? Math.round((q - lo) * (w - 1) / r) : 0; if (p.keep(c, yy)) x.fillRect(xx, yy, 1, 1); });
+    pcache.set(key, cv); return cv;
+  }
   const hasV = (d & (N | S)) || !(d & (E | W)), hasH = (d & (E | W)) || !(d & (N | S));
   const tp = taper & 15 & ~d;
   // a wide river that ends where narrow streams cross it side-on stops flush with their far bank
@@ -2887,6 +2908,8 @@ function buildViews() {
 }
 $('#viewsMapOnly').onclick = () => { views.forEach(v => { v.on = v.id === 'map'; if (v.id === 'map') { v.op = 1; v.blend = 'source-over'; } }); changedViews(); buildViews(); };
 $('#viewsReset').onclick = () => { views = viewDefaults(); changedViews(); buildViews(); };
+$('#diagPaths').checked = diagPaths;
+$('#diagPaths').onchange = e => { diagPaths = e.target.checked; try { localStorage.setItem('lofimap.diag', diagPaths ? '1' : '0'); } catch (er) {} pcache.clear(); needRender = true; buildPalette(); };
 document.querySelectorAll('aside .tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('aside .tabs button').forEach(x => x.classList.toggle('on', x === b));
   $('#tabTools').hidden = b.dataset.tab !== 'tools'; $('#tabViews').hidden = b.dataset.tab !== 'views';
