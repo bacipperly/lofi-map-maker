@@ -135,6 +135,7 @@ summary button{padding:1px 6px;font-size:10px}
 #histTicks i{position:absolute;top:0;width:3px;height:8px;margin-left:-1px;cursor:pointer;border-radius:1px}
 #histTicks i.rose{background:var(--acc)}
 #histTicks i.fell{background:#e05050}
+#histTicks i.col{background:#6fc36f}
 #histTicks i.era{background:#888;width:1px}
 #histText{width:290px;font-size:11px;line-height:1.35;color:#ccc}
 #histText b{color:var(--acc);font-weight:normal}
@@ -916,6 +917,33 @@ HAUNT</textarea>
     if (seed >= 0) { P[seed] = 200; masses[mass[seed]].landed = true; }
     // boat landings on islands the front has reached, and still empty
     const landBoats = front => { for (const ms of masses) if (!ms.landed && A[ms.landing] <= front) { ms.landed = true; if (H[ms.landing] > 0) P[ms.landing] += 50; } };
+    // colonists: once farming begins, crowded places send settlers along the cheapest route to good
+    // heartlands that are still empty. Unlike the slow cell-by-cell spread, settlers can cross a belt
+    // of poor land on the way; how far they will travel grows as the centuries pass.
+    // The first party founds a colony; more settlers keep following that route, wave after wave, until
+    // the colony holds a tenth of what its heartland can feed.
+    // Settlers set out from the most crowded place within reach, and a colony on empty, fertile land
+    // grows at frontier pace (four times the settled rate) until it is half full.
+    const colonies = [], colSrc = new Int32Array(regs.length).fill(-1), colReg = new Uint8Array(regs.length);
+    function colonise(t) {
+      if (s.colonists === false) return;                              // maps made before colonists replay without them
+      regs.forEach((r, a) => {
+        if (!live[a] || !rc[a]) return;
+        let pop = 0, cap = 0; for (const c of r.cells) { pop += P[c]; cap += H[c] * area * KBASE * (1 + tech[a]); }
+        if (colSrc[a] < 0 && pop >= 50) return;                       // settled already, by the slow spread
+        if (colSrc[a] >= 0 && pop >= 0.1 * cap) return;                // an established colony stands on its own
+        let src = colSrc[a];
+        if (src < 0 || P[src] < 300) {
+          const d = rc[a], reach = 10 + 2 * t; src = -1;
+          for (let i = 0; i < n; i++) if (P[i] >= 300 && region[i] !== a && d[i] <= reach && (src < 0 || P[i] > P[src])) src = i;
+          if (src < 0) return;
+          if (colSrc[a] < 0) colonies.push({ t, from: src, to: r.core, region: a, owner: owner[src] });
+          colSrc[a] = src; colReg[a] = 1;
+        }
+        const k = Math.min(3000, 0.05 * P[src]);
+        P[src] -= k; P[r.core] += k;
+      });
+    }
     const techOf = i => { const o2 = owner[i]; if (o2 >= 0) return nations[o2].tech; return region[i] >= 0 ? tech[region[i]] : 0; };
     const dist = (a, b) => Math.hypot(a % cols - b % cols, ((a / cols) | 0) - ((b / cols) | 0));
     // growth + migration for one tick: capacity K = H·area·kBase·(1 + tech), logistic growth,
@@ -925,9 +953,10 @@ HAUNT</textarea>
       for (let i = 0; i < n; i++) {
         if (P[i] <= 0) continue;
         const k = H[i] * area * kBase * (1 + techOf(i));
+        const r = region[i] >= 0 && colReg[region[i]] && P[i] < 0.5 * k ? rate * 4 : rate;   // a colony's frontier boom
         // overcrowding shrinks a cell by at most 30% a tick, so migrants dwindle on poor land instead of
         // vanishing in one step; marginal land slows the spread rather than walling it off
-        dP[i] += Math.max(-0.3 * P[i], k > 0 ? rate * P[i] * (1 - P[i] / k) : -0.3 * P[i]);
+        dP[i] += Math.max(-0.3 * P[i], k > 0 ? r * P[i] * (1 - P[i] / k) : -0.3 * P[i]);
         const crowd = k > 0 ? P[i] / k : 2, x = i % cols, y = (i / cols) | 0;
         let out = 0; const flows = [];
         for (const [dx, dy] of D4) {
@@ -951,6 +980,7 @@ HAUNT</textarea>
       const front = Infinity;
       if (t > 0) recordRule(t - 1);
       if (t === 0) landBoats(front);
+      colonise(t);
       grow(KBASE, GROW, front);
       for (let i = 0; i < n; i++) if (P[i] > Ppk[i]) { Ppk[i] = P[i]; PpkT[i] = t; }   // each place's peak, to spot abandoned towns
       markArrivals(MIG + t); snap();
@@ -997,7 +1027,7 @@ HAUNT</textarea>
     let pTot = 0, pT = 0, lT = 0, lN = 0;
     if (ages) recordRule(ages - 1);
     for (let i = 0; i < n; i++) if (dry(i)) { lT += w.temp[i]; lN++; if (P[i] > 0) { pTot += P[i]; pT += P[i] * w.temp[i]; } }
-    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, PpkT, arrive, rule, popHist, mig: MIG, ages, owner, nations, region, seed, peak, years: ages * 50,
+    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, PpkT, arrive, rule, popHist, colonies, mig: MIG, ages, owner, nations, region, seed, peak, years: ages * 50,
       pop: pTot, popTemp: pTot ? pT / pTot : NaN, landTemp: lN ? lT / lN : NaN };
   }
 
@@ -1365,6 +1395,10 @@ let saveTimer = 0;
 function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('lofimap.v1', JSON.stringify(serialize(map))); } catch (e) {} }, 400); }
 
 /* ---------------- UI state ---------------- */
+// the simulation's version, stored with each generated map: a map made by an older version is
+// replayed the old way, so its rebuilt history still matches the towns and roads it was saved with
+const SIM_VERSION = 2;   // 2: colonists
+let simLegacy = false;
 let queryCell = null, upCache = null;
 let histOn = false, histV = 1000, histPast = null, histPlayT = 0, histFrameKey = '';   // history playback   // the Query tool's tile and its cached river catchments
 let tool = 'pick', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
@@ -2214,6 +2248,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   // remember how this map was made, so its climate data can be rebuilt after a reload
   const { lockSeed, ...used } = climate;
   m.gen = { id: used.seed + ':' + Date.now().toString(36) + ':' + ((Math.random() * 1e6) | 0), climate: used, opts: { ...o } };
+  if (!simLegacy) m.gen.sim = SIM_VERSION;
   const cols = m.cols, rows = m.rows, n = cols * rows;
   const W = WorldGen.generate(cols, rows, climate); lastWorld = W; W.genId = m.gen.id;
   // why each thing was placed, for the Query tool: cell -> { item id -> [reasons] }. None of this may
@@ -2392,8 +2427,8 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
 
   // settlements come from a history simulation (CivSim): habitability, arrival, growth, nations
   const landCells = []; for (let i = 0; i < n; i++) if (land[i]) landCells.push(i);
-  const civ = W.civ = CivSim.run(W, { order: riverOrder, lake: LK }, cs);
-  if (cs.civTemp !== 'off') { const base = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { civTemp: 'off' })); civ.baseline = { popTemp: base.popTemp, nations: base.nations.length }; }
+  const civ = W.civ = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { colonists: !simLegacy }));
+  if (cs.civTemp !== 'off') { const base = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { civTemp: 'off', colonists: !simLegacy })); civ.baseline = { popTemp: base.popTemp, nations: base.nations.length }; }
   const PP = civ.P; let maxP = 0; for (const i of landCells) if (PP[i] > maxP) maxP = PP[i];
   const isPeak = i => { const [x, y] = xy(i); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dy) continue; const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; if (PP[Y * cols + X] > PP[i]) return false; } return true; };
   const okSite = i => land[i] && !m.paths.river[i] && !m.paths.wriver[i] && !reserved(...xy(i));
@@ -3094,8 +3129,11 @@ function queryHtml(x, y) {
     const ar = arriveAgo(c, i);
     const rc = ar == null ? reachAgo(c, i) : null;
     if (ar == null) L.push(rc != null ? `Foragers first passed through ${histAgo(rc)}, but few ever stayed.` : 'People never settled here.');
-    else L.push(`First settled ${histAgo(ar)}, ${c.arrive[i] < c.mig ? 'by foragers spreading out from the first landing' : 'after farming began'}.`);
-    if (c.Ppk[i] > 0.5 && c.PpkT[i] >= 0) L.push(c.PpkT[i] >= c.ages - 1 ? `About ${ppl(c.P[i])} people live here today, the most it has ever held.` : `Peaked at about ${ppl(c.Ppk[i])} people ${histAgo((c.ages - c.PpkT[i]) * 50)}; ${c.P[i] > 0.5 ? 'about ' + ppl(c.P[i]) + ' live here today' : 'nobody lives here today'}.`);
+    else {
+      const cl = (c.colonies || []).find(k => k.region === c.region[i] && k.t <= c.arrive[i] - c.mig);
+      L.push(`First settled ${histAgo(ar)}, ${c.arrive[i] < c.mig ? 'by foragers spreading out from the first landing' : cl ? 'by colonists' + (nat(cl.owner) ? ' from ' + realm(cl.owner) : '') + ' who crossed the poor land to this heartland' : 'after farming began'}.`);
+    }
+    if (c.Ppk[i] > 0.5 && c.PpkT[i] >= 0) L.push(c.PpkT[i] >= c.ages - 1 ? (c.P[i] < 10 ? 'A handful of people live here today, the most it has ever held.' : `About ${ppl(c.P[i])} people live here today, the most it has ever held.`) : `Peaked at about ${ppl(c.Ppk[i])} people ${histAgo((c.ages - c.PpkT[i]) * 50)}; ${c.P[i] >= 10 ? 'about ' + ppl(c.P[i]) + ' live here today' : c.P[i] > 0.5 ? 'only a handful live here today' : 'nobody lives here today'}.`);
     const sl = c.siteList || [];
     let near = null, nd = Infinity; for (const st of sl) { const d = Math.hypot(st.i % cols - x, ((st.i / cols) | 0) - y); if (d < nd) { nd = d; near = st; } }
     if (near) {
@@ -3194,6 +3232,7 @@ function openHistory() {
   finally { map = keep; render(); }
   // ticks: farming begins, realms rise and fall
   const ticks = [`<i class="era" style="left:${HIST_SPLIT / 10}%" title="Farming begins" data-v="${HIST_SPLIT}"></i>`];
+  for (const k of c.colonies || []) ticks.push(`<i class="col" style="left:${histVal(c, c.mig + k.t) / 10}%" title="Settlers found ${histName(((map.gen && map.gen.climate && map.gen.climate.seed) || climate.seed) + '|' + k.to)}" data-v="${histVal(c, c.mig + k.t)}"></i>`);
   for (const nt of c.nations) {
     ticks.push(`<i class="rose" style="left:${histVal(c, c.mig + nt.born) / 10}%" title="${nt.name || 'A realm'} rises" data-v="${histVal(c, c.mig + nt.born)}"></i>`);
     if (!nt.alive) ticks.push(`<i class="fell" style="left:${histVal(c, c.mig + nt.fell) / 10}%" title="${nt.name || 'A realm'} falls" data-v="${histVal(c, c.mig + nt.fell)}"></i>`);
@@ -3223,9 +3262,12 @@ function histLabel() {
   if (f < c.mig) body = `<i>Migration era.</i> Foragers spread out from the first landing, in small numbers.`;
   else {
     const alive = c.nations.filter(nt => nt.born <= T && (nt.alive || nt.fell > T));
+    const nat0 = k => k >= 0 && c.nations[k] ? c.nations[k] : null;
     const rose = c.nations.filter(nt => nt.born <= T && nt.born > T - 4), fell = c.nations.filter(nt => !nt.alive && nt.fell <= T && nt.fell > T - 4);
-    const ev = [...rose.map(nt => `<b>${nt.name}</b> rises`), ...fell.map(nt => `<b>${nt.name}</b> falls` + (nt.cause >= 0 && c.nations[nt.cause] ? ' to ' + c.nations[nt.cause].name : ''))];
-    body = `<i>Age of realms.</i> ${alive.length ? alive.length + ' realm' + (alive.length === 1 ? '' : 's') + ' stand' + (alive.length === 1 ? 's' : '') : 'No realms yet; farming spreads'}.` + (ev.length ? ' ' + ev.join(', ') + '.' : '');
+    const sd = (map.gen && map.gen.climate && map.gen.climate.seed) || climate.seed;
+    const col = (c.colonies || []).filter(k => k.t <= T && k.t > T - 4);
+    const ev = [...col.map(k => `settlers${nat0(k.owner) ? ' from <b>' + nat0(k.owner).name + '</b>' : ''} found <b>${histName(sd + '|' + k.to)}</b>`), ...rose.map(nt => `<b>${nt.name}</b> rises`), ...fell.map(nt => `<b>${nt.name}</b> falls` + (nt.cause >= 0 && c.nations[nt.cause] ? ' to ' + c.nations[nt.cause].name : ''))];
+    body = `<i>Age of realms.</i> ${alive.length ? alive.length + ' realm' + (alive.length === 1 ? '' : 's') + ' stand' + (alive.length === 1 ? 's' : '') : 'No realms yet; farming spreads'}.` + (ev.length ? ' ' + (ev.join(', ') + '.').replace(/^./, ch => ch.toUpperCase()) : '');
   }
   $('#histText').innerHTML = `<b>${head}</b><br>${body}`;
 }
@@ -3477,9 +3519,10 @@ function recoverWorld() {
   const keepMap = map, cIn = $('#genCols').value, rIn = $('#genRows').value;
   let trial = null, W = null;
   $('#genCols').value = keepMap.cols; $('#genRows').value = keepMap.rows;
+  simLegacy = true;
   try { generate(genOpts, true); trial = map; W = lastWorld; }
   catch (e) { trial = null; }
-  finally { map = keepMap; $('#genCols').value = cIn; $('#genRows').value = rIn; }
+  finally { map = keepMap; simLegacy = false; $('#genCols').value = cIn; $('#genRows').value = rIn; }
   if (!trial || trial.cols !== keepMap.cols || trial.rows !== keepMap.rows) { lastWorld = null; return false; }
   let g = 0, t = 0, n = keepMap.ground.length;
   for (let i = 0; i < n; i++) { if (trial.ground[i] === keepMap.ground[i]) g++; if (trial.terr[i] === keepMap.terr[i]) t++; }
@@ -3495,9 +3538,10 @@ function rebuildWorld() {
   const keepMap = map, keepClimate = climate, cIn = $('#genCols').value, rIn = $('#genRows').value;
   $('#genCols').value = keepMap.cols; $('#genRows').value = keepMap.rows;
   climate = Object.assign({}, WorldGen.DEFAULTS, g.climate);
+  simLegacy = !(g.sim >= 2);
   try { generate(g.opts, true); if (lastWorld) lastWorld.genId = g.id; }
   catch (e) { lastWorld = null; }
-  finally { map = keepMap; climate = keepClimate; $('#genCols').value = cIn; $('#genRows').value = rIn; }
+  finally { map = keepMap; climate = keepClimate; simLegacy = false; $('#genCols').value = cIn; $('#genRows').value = rIn; }
 }
 function layerCanvas(id) {
   if (!worldReady()) return null;
