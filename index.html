@@ -127,6 +127,19 @@ summary button{padding:1px 6px;font-size:10px}
 #queryCard p{margin:0 0 3px}
 #queryCard p i{color:var(--dim);font-style:normal}
 #queryCard .it{color:#eee}
+#histBar{position:fixed;left:312px;right:12px;bottom:32px;display:flex;align-items:center;gap:10px;background:#111e;border:1px solid #3a3a3a;border-radius:5px;padding:8px 10px;z-index:20;box-shadow:0 6px 24px #000a}
+#histPlay{width:32px}
+#histTrack{position:relative;flex:1;min-width:200px;padding-top:9px}
+#histTrack input{width:100%;margin:0;accent-color:var(--acc)}
+#histTicks{position:absolute;left:7px;right:7px;top:0;height:8px}
+#histTicks i{position:absolute;top:0;width:3px;height:8px;margin-left:-1px;cursor:pointer;border-radius:1px}
+#histTicks i.rose{background:var(--acc)}
+#histTicks i.fell{background:#e05050}
+#histTicks i.era{background:#888;width:1px}
+#histText{width:290px;font-size:11px;line-height:1.35;color:#ccc}
+#histText b{color:var(--acc);font-weight:normal}
+#histText i{color:var(--dim);font-style:normal}
+#histBtn.on{background:var(--acc);color:#000;border-color:var(--acc)}
 #civReport{font-size:10.5px;line-height:1.45;color:#bbb;border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
 #civReport:empty{display:none}
 #civReport b{color:var(--acc);font-weight:normal}
@@ -185,6 +198,7 @@ summary button{padding:1px 6px;font-size:10px}
       <div class="gp-f"><button id="genAll">All</button><button id="genNone">Land only</button><button id="climReset" title="Climate settings back to defaults">Reset climate</button><button id="genGo" class="primary">✦ Generate</button></div>
     </div>
   </span>
+  <button id="histBtn" title="Replay this map's history: people spreading, realms rising and falling">⏱ History</button>
   <span class="themewrap">
     <button id="themeBtn" title="Colour theme"><i id="themeSw"></i><span id="themeName">Theme</span> ▾</button>
     <div id="themePanel" hidden>
@@ -287,7 +301,8 @@ HAUNT</textarea>
   </div>
 </div>
 
-<main id="main"><div id="stage"><canvas id="view"></canvas></div><div id="status"></div><div id="queryCard" hidden></div></main>
+<main id="main"><div id="stage"><canvas id="view"></canvas></div><div id="status"></div><div id="queryCard" hidden></div>
+<div id="histBar" hidden><button id="histPlay" title="Play (Space)">▶</button><div id="histTrack"><div id="histTicks"></div><input type="range" id="histRange" min="0" max="1000" value="1000"></div><div id="histText"></div><button id="histClose" title="Close (Esc)">×</button></div></main>
 </div>
 
 <script>
@@ -893,6 +908,9 @@ HAUNT</textarea>
     // migration era, or MIG + an agricultural tick), the tick of its peak, and each change of ruler
     const arrive = new Int16Array(n).fill(-1), PpkT = new Int16Array(n).fill(-1), rule = new Array(n).fill(null), own0 = new Int16Array(n).fill(-1);
     const markArrivals = step => { for (let i = 0; i < n; i++) if (arrive[i] < 0 && P[i] > 0.5) arrive[i] = step; };
+    // population snapshots for history playback: log-scaled bytes, every 2nd migration step and every tick
+    const popHist = [];
+    const snap = () => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = Math.min(255, Math.round(Math.log1p(P[i]) * 20)); popHist.push(a); };
     const nations = [], ages = Math.round(s.civAges);
     const emergePop = s.civEmerge * 1000, annexNeed = emergePop * 0.06;
     if (seed >= 0) { P[seed] = 200; masses[mass[seed]].landed = true; }
@@ -926,7 +944,7 @@ HAUNT</textarea>
     // Migration era (spec §7): foragers spread from the landing over ~60,000 years in 500-year steps,
     // at hunter-gatherer density; land far from the landing is reached late and stays thinly peopled
     const MIG = 120;
-    for (let t = 0; t < MIG; t++) { const front = aMax * (t + 1) / (MIG * 0.8); landBoats(front); grow(2, 0.3, front); markArrivals(t); }
+    for (let t = 0; t < MIG; t++) { const front = aMax * (t + 1) / (MIG * 0.8); landBoats(front); grow(2, 0.3, front); markArrivals(t); if (!(t & 1)) snap(); }
     // Agricultural era onward: 50-year ticks, farming density, tech and nations
     function recordRule(t) { for (let i = 0; i < n; i++) if (owner[i] !== own0[i]) { (rule[i] || (rule[i] = [])).push([t, owner[i], own0[i]]); own0[i] = owner[i]; } }
     for (let t = 0; t < ages; t++) {
@@ -935,7 +953,7 @@ HAUNT</textarea>
       if (t === 0) landBoats(front);
       grow(KBASE, GROW, front);
       for (let i = 0; i < n; i++) if (P[i] > Ppk[i]) { Ppk[i] = P[i]; PpkT[i] = t; }   // each place's peak, to spot abandoned towns
-      markArrivals(MIG + t);
+      markArrivals(MIG + t); snap();
       // tech per region: population and contact (gravity connectivity)
       const rp = regs.map(r => r.cells.reduce((a, c) => a + P[c], 0));
       const C = regs.map((_, a) => { if (!live[a]) return 0; let c = 0; regs.forEach((_, b) => { if (b !== a && live[b]) { const d = regCost(a, b); if (d < Infinity) c += rp[b] / Math.pow(Math.max(1, d), GRAVITY); } }); return c; });
@@ -979,7 +997,7 @@ HAUNT</textarea>
     let pTot = 0, pT = 0, lT = 0, lN = 0;
     if (ages) recordRule(ages - 1);
     for (let i = 0; i < n; i++) if (dry(i)) { lT += w.temp[i]; lN++; if (P[i] > 0) { pTot += P[i]; pT += P[i] * w.temp[i]; } }
-    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, PpkT, arrive, rule, mig: MIG, ages, owner, nations, region, seed, peak, years: ages * 50,
+    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, PpkT, arrive, rule, popHist, mig: MIG, ages, owner, nations, region, seed, peak, years: ages * 50,
       pop: pTot, popTemp: pTot ? pT / pTot : NaN, landTemp: lN ? lT / lN : NaN };
   }
 
@@ -1347,7 +1365,8 @@ let saveTimer = 0;
 function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('lofimap.v1', JSON.stringify(serialize(map))); } catch (e) {} }, 400); }
 
 /* ---------------- UI state ---------------- */
-let queryCell = null, upCache = null;   // the Query tool's tile and its cached river catchments
+let queryCell = null, upCache = null;
+let histOn = false, histV = 1000, histPast = null, histPlayT = 0, histFrameKey = '';   // history playback   // the Query tool's tile and its cached river catchments
 let tool = 'pick', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
 const TH = () => map._merged || (map._merged = (t => { if (!t.canal) t.canal = t.river; if (!t.aqueduct) t.aqueduct = t.wall || t.ink; return t; })(Object.assign({}, THEMES[map.theme] || THEMES.haunt, map.custom || {})));
 function addTint(hex) {
@@ -1597,6 +1616,7 @@ function footprint(cx, cy, size) {
 function present() {
   const z = zoom, cs = C * z;
   dx.imageSmoothingEnabled = false;
+  if (histOn) { drawHistory(dx, view.width, view.height); return; }
   drawViewStack(dx, view.width, view.height);
   if (showGrid && z >= 2) {
     dx.fillStyle = 'rgba(128,128,128,0.13)';
@@ -1750,6 +1770,7 @@ view.addEventListener('pointerdown', e => {
     view.classList.add('pan'); e.preventDefault(); return;
   }
   const p = evPos(e); if (!inb(p.x, p.y)) return;
+  if (histOn) { $('#status').textContent = 'Close History to edit the map.'; return; }
   if (tool === 'pick') { pickAt(p.x, p.y); return; }
   if (tool === 'query') { queryAt(p.x, p.y); return; }
   if (tool === 'text') { textClick(p); return; }
@@ -1956,6 +1977,7 @@ function fitZoom() {
   setZoom(Math.max(1, Math.floor(Math.min((r.width - 96) / (map.cols * C), (r.height - 96) / (map.rows * C)))));
 }
 function afterLoad() {
+  if (histOn) closeHistory();
   if (!THEMES[map.theme]) map.theme = 'haunt';
   map._merged = null; resolved.clear(); syncGenSize(); syncTitle();
   if (map.gen && !worldReady()) { rebuildWorld(); civReport(); }
@@ -2015,7 +2037,9 @@ document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if ((e.metaKey || e.ctrlKey) && k === 'y') { e.preventDefault(); redo(); return; }
   if (e.metaKey || e.ctrlKey) return;
+  if (histOn && k === ' ') { e.preventDefault(); histToggle(); return; }
   if (k === ' ') { spaceDown = true; e.preventDefault(); return; }
+  if (k === 'escape' && histOn) { closeHistory(); return; }
   if (k === 'escape' && queryCell) { closeQuery(); return; }
   const tools = { b: 'draw', e: 'erase', g: 'fill', i: 'pick', q: 'query', t: 'text', v: 'move' };
   if (tools[k]) return setTool(tools[k]);
@@ -3141,6 +3165,135 @@ function queryHtml(x, y) {
   if (!ready) out.push(`<p><i>${map.gen ? "This map's world couldn't be rebuilt" : "This map wasn't made by the generator, or its seed can't be found"}, so it has no history. Generate a map to read tile histories.</i></p>`);
   return out.join('');
 }
+/* ---------------- history playback ---------------- */
+// The slider runs from the first landing to today. The migration era (60,000 years in 500-year
+// steps) takes the first 40% of it and the age of realms (50-year ticks) the rest, so the short,
+// eventful recent past isn't squeezed into a sliver.
+const HIST_SPLIT = 400;
+function histCiv() { return worldReady() && lastWorld.civ && lastWorld.civ.popHist ? lastWorld.civ : null; }
+function histFrame(c, v) { return v < HIST_SPLIT ? Math.min(c.mig - 1, Math.floor(v / HIST_SPLIT * c.mig)) : c.mig + Math.round((v - HIST_SPLIT) / (1000 - HIST_SPLIT) * (c.ages - 1)); }
+function histVal(c, f) { return f < c.mig ? f / c.mig * HIST_SPLIT : HIST_SPLIT + (f - c.mig) / Math.max(1, c.ages - 1) * (1000 - HIST_SPLIT); }
+function histYears(c, f) { return f < c.mig ? (c.mig - f) * 500 + c.ages * 50 : (c.ages - 1 - (f - c.mig)) * 50; }
+const histHue = k => (k * 137) % 360;
+function openHistory() {
+  if (map.gen && !worldReady()) rebuildWorld();
+  const c = histCiv();
+  if (!c) { $('#status').textContent = 'History needs a map made by the generator (✦ Generate island) whose seed can be found.'; return; }
+  closeQuery();
+  histOn = true; histFrameKey = '';
+  // the land as nature left it: the map without anything people made
+  const keep = map, HUMAN = new Set(['village', 'city', 'tents', 'grave', 'ruins', 'crops', 'fences']);
+  const bare = Object.assign({}, map, {
+    terr: map.terr.map(v => v && HUMAN.has(TERRAIN[v - 1].id) ? 0 : v),
+    ground: map.ground.map(g => GROUND_BY_VAL[g] && GROUND_BY_VAL[g].id === 'blocks' ? 1 : g),
+    paths: Object.fromEntries(PATHS.map(p => [p.id, ['river', 'wriver'].includes(p.id) ? map.paths[p.id] : new Uint8Array(map.paths[p.id].length)])),
+    markers: map.markers.filter(k => ['compass', 'spring', 'cave', 'dragon'].includes(k.id)),
+    labels: map.labels.filter(L => L.title)
+  });
+  try { map = bare; render(); histPast = mkCanvas(nat.width, nat.height); histPast.getContext('2d').drawImage(nat, 0, 0); }
+  finally { map = keep; render(); }
+  // ticks: farming begins, realms rise and fall
+  const ticks = [`<i class="era" style="left:${HIST_SPLIT / 10}%" title="Farming begins" data-v="${HIST_SPLIT}"></i>`];
+  for (const nt of c.nations) {
+    ticks.push(`<i class="rose" style="left:${histVal(c, c.mig + nt.born) / 10}%" title="${nt.name || 'A realm'} rises" data-v="${histVal(c, c.mig + nt.born)}"></i>`);
+    if (!nt.alive) ticks.push(`<i class="fell" style="left:${histVal(c, c.mig + nt.fell) / 10}%" title="${nt.name || 'A realm'} falls" data-v="${histVal(c, c.mig + nt.fell)}"></i>`);
+  }
+  $('#histTicks').innerHTML = ticks.join('');
+  $('#histTicks').querySelectorAll('i').forEach(t => t.onclick = () => { histStop(); histSet(+t.dataset.v); });
+  $('#histBar').hidden = false; $('#histBtn').classList.add('on');
+  histSet(0); histStart();
+}
+function closeHistory() { histStop(); histOn = false; histPast = null; $('#histBar').hidden = true; $('#histBtn').classList.remove('on'); needPresent = true; }
+function histSet(v) { histV = Math.max(0, Math.min(1000, v)); $('#histRange').value = histV; histLabel(); needPresent = true; }
+function histStart() { if (histV >= 1000) histSet(0); histPlayT = performance.now(); $('#histPlay').textContent = '❚❚'; requestAnimationFrame(histTick); }
+function histStop() { histPlayT = 0; $('#histPlay').textContent = '▶'; }
+function histToggle() { histPlayT ? histStop() : histStart(); }
+function histTick(now) {
+  if (!histPlayT || !histOn) return;
+  const dt = now - histPlayT; histPlayT = now;
+  histSet(histV + dt * (histV < HIST_SPLIT ? 0.045 : 0.03));     // ~9 s for the migration, ~20 s for the realms
+  if (histV >= 1000) { histStop(); return; }
+  requestAnimationFrame(histTick);
+}
+function histLabel() {
+  const c = histCiv(); if (!c) return;
+  const f = histFrame(c, histV), y = histYears(c, f), T = f - c.mig;
+  let head = f >= c.mig + c.ages - 1 ? 'Today' : histAgo(y).replace(/^about/, 'About');
+  let body;
+  if (f < c.mig) body = `<i>Migration era.</i> Foragers spread out from the first landing, in small numbers.`;
+  else {
+    const alive = c.nations.filter(nt => nt.born <= T && (nt.alive || nt.fell > T));
+    const rose = c.nations.filter(nt => nt.born <= T && nt.born > T - 4), fell = c.nations.filter(nt => !nt.alive && nt.fell <= T && nt.fell > T - 4);
+    const ev = [...rose.map(nt => `<b>${nt.name}</b> rises`), ...fell.map(nt => `<b>${nt.name}</b> falls` + (nt.cause >= 0 && c.nations[nt.cause] ? ' to ' + c.nations[nt.cause].name : ''))];
+    body = `<i>Age of realms.</i> ${alive.length ? alive.length + ' realm' + (alive.length === 1 ? '' : 's') + ' stand' + (alive.length === 1 ? 's' : '') : 'No realms yet; farming spreads'}.` + (ev.length ? ' ' + ev.join(', ') + '.' : '');
+  }
+  $('#histText').innerHTML = `<b>${head}</b><br>${body}`;
+}
+// dither tiles for population density: 0 (none) to 16 (every other pixel lit)
+let histDots = null;
+function histDotTiles(col) {
+  const B = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+  return Array.from({ length: 17 }, (_, lv) => { const cv = mkCanvas(C, C), x = cv.getContext('2d'); x.fillStyle = col; for (let py = 0; py < C; py++) for (let px = 0; px < C; px++) if (B[py & 3][px & 3] < lv * 0.5) x.fillRect(px, py, 1, 1); return cv; });
+}
+let histCanvas = null;
+function drawHistory(c, w, h) {
+  const T = TH();
+  c.fillStyle = T.bg; c.fillRect(0, 0, w, h);
+  if (histPast) c.drawImage(histPast, 0, 0, w, h);
+  const civ = histCiv(); if (!civ) return;
+  const f = histFrame(civ, histV), key = f + '|' + map.theme;
+  if (key !== histFrameKey || !histCanvas) { histCanvas = historyLayer(civ, f, T); histFrameKey = key; }
+  c.drawImage(histCanvas, 0, 0, w, h);
+}
+function historyLayer(civ, f, T) {
+  const W = lastWorld, cols = map.cols, rows = map.rows, n = cols * rows;
+  const cv = mkCanvas(cols * C, rows * C), x = cv.getContext('2d');
+  if (!histDots || histDots.col !== T.ink) { histDots = histDotTiles(T.ink); histDots.col = T.ink; }
+  const pop = civ.popHist[f < civ.mig ? Math.min(civ.popHist.length - 1, f >> 1) : Math.min(civ.popHist.length - 1, (civ.mig >> 1) + f - civ.mig)];
+  const tick = f - civ.mig, own = new Int16Array(n).fill(-1);
+  if (tick >= 0) for (let i = 0; i < n; i++) { const ev = civ.rule[i]; if (!ev) continue; for (const [t, to] of ev) { if (t > tick) break; own[i] = to; } }
+  const dry = i => W.land[i] && !W.lake[i];
+  const front = civ.aMax * (f + 1) / (civ.mig * 0.8);               // the foragers' frontier, as in the simulation
+  for (let i = 0; i < n; i++) {
+    if (!dry(i)) continue;
+    const px = (i % cols) * C, py = ((i / cols) | 0) * C;
+    const reached = (civ.arrive[i] >= 0 && civ.arrive[i] <= f) || civ.A[i] <= (f < civ.mig ? front : civ.aMax);
+    if (!reached) { x.fillStyle = 'rgba(0,0,0,0.55)'; x.fillRect(px, py, C, C); continue; }   // nobody has come yet
+    const o = own[i];
+    if (o >= 0) { x.fillStyle = `hsla(${histHue(o)},70%,55%,0.3)`; x.fillRect(px, py, C, C); }
+    const lv = Math.min(16, Math.round(pop[i] / 12.4));
+    if (lv) x.drawImage(histDots[lv], px, py);
+  }
+  // borders between realms, a pixel inside each realm's edge
+  for (let i = 0; i < n; i++) {
+    const o = own[i]; if (o < 0) continue;
+    const cx = i % cols, cy = (i / cols) | 0, px = cx * C, py = cy * C;
+    x.fillStyle = `hsl(${histHue(o)},80%,62%)`;
+    if (cy === 0 || own[i - cols] !== o) x.fillRect(px, py, C, 1);
+    if (cy === rows - 1 || own[i + cols] !== o) x.fillRect(px, py + C - 1, C, 1);
+    if (cx === 0 || own[i - 1] !== o) x.fillRect(px, py, 1, C);
+    if (cx === cols - 1 || own[i + 1] !== o) x.fillRect(px + C - 1, py, 1, C);
+  }
+  // the first landing, during the migration; capitals of standing realms, and ruins of fallen ones
+  const mark = (id, cell, col) => { const mk = MARKER_BY[id], g = markerGlyph(mk), pos = markerPos(mk, cell % cols, (cell / cols) | 0); x.drawImage(glyphImg(g, col, null, T.bg), pos.x - 1, pos.y - 1, g.w + 2, g.h + 2); };
+  if (f < civ.mig && civ.seed >= 0) mark('anchor', civ.seed, T.ink);
+  const names = [];
+  for (const nt of civ.nations) {
+    if (tick < nt.born) continue;
+    if (nt.alive || nt.fell > tick) { mark('castle', nt.core, `hsl(${histHue(nt.id)},80%,65%)`); names.push(nt); }
+    else if (tick - nt.fell < 20) mark('skull', nt.core, '#e05050');
+  }
+  for (const nt of names) {
+    const cx = nt.core % cols, cy = (nt.core / cols) | 0, L = { x: 0, y: 0, text: (nt.name || '').toUpperCase(), s: 1, box: true, t: 0 }, b = labelBox(L);
+    L.x = Math.max(0, Math.min(cols * C - b.w, cx * C + C / 2 - b.w / 2)); L.y = cy * C + C + 2; if (L.y + b.h > rows * C) L.y = cy * C - b.h - 2;
+    drawLabel(x, L, T);
+  }
+  return cv;
+}
+$('#histBtn').onclick = () => histOn ? closeHistory() : openHistory();
+$('#histClose').onclick = closeHistory;
+$('#histPlay').onclick = histToggle;
+$('#histRange').oninput = e => { histStop(); histSet(+e.target.value); };
 function civReport() {
   const el = $('#civReport'), c = lastWorld && lastWorld.civ; if (!el) return;
   if (!c) { el.textContent = ''; return; }
@@ -3153,7 +3306,7 @@ function civReport() {
 }
 function regenerate(keepSeed) {
   const was = map.cols + 'x' + map.rows;
-  pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); civReport(); closeQuery();
+  pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); civReport(); closeQuery(); if (histOn) openHistory();
   if (map.cols + 'x' + map.rows !== was) fitZoom();                  // a new size: fit it to the window
 }
 // map size for the generator (the dropdown's Map size row); starts at the current map's size
