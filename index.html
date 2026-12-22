@@ -231,6 +231,8 @@ HAUNT</textarea>
   <h2>Roads &amp; Rivers</h2><div class="grid" id="g-path"></div>
   <p class="hint">Drag to draw — segments auto-connect. A road, trail or railway crossing a river or canal straight on gets a bridge.</p>
   <h2>Markers</h2><div class="grid" id="g-marker"></div>
+  <h2>Notes</h2><div class="grid" id="g-note"></div>
+  <p class="hint">Symbols for your own notes. The generator never places these.</p>
 
   </div>
   <div id="tabViews" hidden>
@@ -1817,8 +1819,10 @@ function thumb(item) {
   }
   return cv;
 }
+// annotation symbols: for the mapmaker's own notes, never placed by the generator
+const NOTE_IDS = new Set(['dot', 'square', 'rskull', 'heart', 'quest', 'bang', 'smile', 'frown', 'arrow']);
 function buildPalette() {
-  const groups = { 'g-ground': GROUND, 'g-terrain': paletteOrder(TERRAIN.filter(b => b.group === 'terrain')), 'g-settle': TERRAIN.filter(b => b.group === 'settle'), 'g-path': PATHS, 'g-marker': MARKERS };
+  const groups = { 'g-ground': GROUND, 'g-terrain': paletteOrder(TERRAIN.filter(b => b.group === 'terrain')), 'g-settle': TERRAIN.filter(b => b.group === 'settle'), 'g-path': PATHS, 'g-marker': MARKERS.filter(k => !NOTE_IDS.has(k.id)), 'g-note': MARKERS.filter(k => NOTE_IDS.has(k.id)) };
   itemEls.clear();
   for (const id in groups) {
     const el = document.getElementById(id); el.innerHTML = '';
