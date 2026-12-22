@@ -374,6 +374,7 @@ HAUNT</textarea>
     civRiverKm: 25,             // km a major river keeps dry land farmable
     civConnect: 1,              // weight of contact/trade in tech growth (0 = population only)
     civMismatch: 1,             // how hard nations find expanding into a different climate
+    civTurmoil: 1,              // how often realms suffer crises: break-aways, decline, conquest (0 = never)
     civAges: 60,                // ticks of 50 years
     civCellKm: 15,              // km per map cell
     civPMin: 250, civPOpt: 800, // mm/yr: too dry to farm | enough rain
@@ -924,9 +925,14 @@ HAUNT</textarea>
     // the colony holds a tenth of what its heartland can feed.
     // Settlers set out from the most crowded place within reach, and a colony on empty, fertile land
     // grows at frontier pace (four times the settled rate) until it is half full.
+    // the crises' random stream, from the seed: the same seed always tells the same history
+    let ch = 2166136261; for (const ch2 of String(s.seed) + '|crises') { ch ^= ch2.charCodeAt(0); ch = Math.imul(ch, 16777619); }
+    if (!ch) ch = 1;
+    const crises = [];
+    const crng = () => { ch ^= ch << 13; ch ^= ch >>> 17; ch ^= ch << 5; return (ch >>> 0) / 4294967296; };
     const colonies = [], colSrc = new Int32Array(regs.length).fill(-1), colReg = new Uint8Array(regs.length);
     function colonise(t) {
-      if (s.colonists === false) return;                              // maps made before colonists replay without them
+      if ((s.sim ?? 99) < 2) return;                                  // maps made before colonists replay without them
       regs.forEach((r, a) => {
         if (!live[a] || !rc[a]) return;
         let pop = 0, cap = 0; for (const c of r.cells) { pop += P[c]; cap += H[c] * area * KBASE * (1 + tech[a]); }
@@ -1001,9 +1007,40 @@ HAUNT</textarea>
         nations.push({ id, core: best, born: t, fell: -1, alive: true, tech: tech[a], tCore: w.temp[best], cells: 1 });
         for (const c of r.cells) if (owner[c] < 0 && dist(c, best) <= 3) owner[c] = id;     // the founding heartland
       });
+      // nations: crises. A realm that has grown big or old risks a crisis each tick: its far provinces
+      // break away as a new realm, or it falls into decline, losing its outer lands and much of its
+      // strength for a few generations while its neighbours move in. A capital lost to a neighbour,
+      // or a population that dwindles, ends it (below).
+      if ((s.sim ?? 99) >= 3 && s.civTurmoil > 0) for (const nt of nations.slice()) {
+        if (!nt.alive || t - nt.born < 6 || nt.crisis > 0) continue;
+        const age = t - nt.born, size = nt.cells || 1;
+        if (crng() >= s.civTurmoil * 0.02 * (1 + age / 25) * (1 + size / 50)) continue;
+        const mine = []; for (let i = 0; i < n; i++) if (owner[i] === nt.id) mine.push(i);
+        mine.sort((a, b) => dist(b, nt.core) - dist(a, nt.core));
+        if (size >= 20 && crng() < 0.55) {
+          // break-away: the most crowded place in the far third becomes the capital of a new realm,
+          // which takes the provinces nearer to it than to the old capital
+          const far = mine.slice(0, Math.ceil(mine.length / 3)); let core = far[0];
+          for (const c of far) if (P[c] > P[core]) core = c;
+          const id = nations.length;
+          nations.push({ id, core, born: t, fell: -1, alive: true, tech: nt.tech * 0.9, tCore: w.temp[core], cells: 1, parent: nt.id });
+          for (const c of mine) if (dist(c, core) < dist(c, nt.core)) owner[c] = id;
+          nt.crisis = 2; crises.push({ t, kind: 'break', from: nt.id, to: id });
+        } else if (nt.declines && age > 10 && crng() < 0.6) {
+          // collapse: a realm already in decline breaks down altogether; a dark age thins its people
+          for (const c of mine) { owner[c] = -1; P[c] *= 0.7; }
+          nt.alive = false; nt.fell = t; nt.cause = -1; nt.collapsed = true; crises.push({ t, kind: 'collapse', from: nt.id });
+        } else {
+          // decline: the outer quarter slips away and hard times thin the people
+          for (const c of mine.slice(0, Math.floor(mine.length / 4))) owner[c] = -1;
+          for (const c of mine) P[c] *= 0.85;
+          nt.crisis = 4; nt.declines = (nt.declines || 0) + 1; crises.push({ t, kind: 'decline', from: nt.id });
+        }
+      }
       // nations: strength, expansion, contested borders, collapse
       const str = nations.map(nt => 0);
       for (let i = 0; i < n; i++) if (owner[i] >= 0) { const nt = nations[owner[i]]; str[nt.id] += P[i] * nt.tech / (1 + dist(i, nt.core)); }
+      for (const nt of nations) if (nt.crisis > 0) { str[nt.id] *= 0.4; nt.crisis--; }   // a realm in crisis holds its land weakly
       const score = (nt, c) => str[nt.id] / (F[c] * (1 + s.civMismatch * Math.abs(w.temp[c] - nt.tCore) / sig) * (1 + dist(c, nt.core) / 6) ** 2);   // power fades with distance from the capital
       for (const nt of nations) {
         if (!nt.alive) continue;
@@ -1027,7 +1064,7 @@ HAUNT</textarea>
     let pTot = 0, pT = 0, lT = 0, lN = 0;
     if (ages) recordRule(ages - 1);
     for (let i = 0; i < n; i++) if (dry(i)) { lT += w.temp[i]; lN++; if (P[i] > 0) { pTot += P[i]; pT += P[i] * w.temp[i]; } }
-    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, PpkT, arrive, rule, popHist, colonies, mig: MIG, ages, owner, nations, region, seed, peak, years: ages * 50,
+    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, PpkT, arrive, rule, popHist, colonies, crises, mig: MIG, ages, owner, nations, region, seed, peak, years: ages * 50,
       pop: pTot, popTemp: pTot ? pT / pTot : NaN, landTemp: lN ? lT / lN : NaN };
   }
 
@@ -1397,8 +1434,8 @@ function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { tr
 /* ---------------- UI state ---------------- */
 // the simulation's version, stored with each generated map: a map made by an older version is
 // replayed the old way, so its rebuilt history still matches the towns and roads it was saved with
-const SIM_VERSION = 2;   // 2: colonists
-let simLegacy = false;
+const SIM_VERSION = 3;   // 2: colonists; 3: crises (break-aways, decline, conquest)
+let simVer = SIM_VERSION;   // the version generate() simulates; older maps are replayed at their own
 let queryCell = null, upCache = null;
 let histOn = false, histV = 1000, histPast = null, histPlayT = 0, histFrameKey = '';   // history playback   // the Query tool's tile and its cached river catchments
 let tool = 'pick', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
@@ -2248,7 +2285,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   // remember how this map was made, so its climate data can be rebuilt after a reload
   const { lockSeed, ...used } = climate;
   m.gen = { id: used.seed + ':' + Date.now().toString(36) + ':' + ((Math.random() * 1e6) | 0), climate: used, opts: { ...o } };
-  if (!simLegacy) m.gen.sim = SIM_VERSION;
+  if (simVer > 1) m.gen.sim = simVer;
   const cols = m.cols, rows = m.rows, n = cols * rows;
   const W = WorldGen.generate(cols, rows, climate); lastWorld = W; W.genId = m.gen.id;
   // why each thing was placed, for the Query tool: cell -> { item id -> [reasons] }. None of this may
@@ -2427,8 +2464,8 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
 
   // settlements come from a history simulation (CivSim): habitability, arrival, growth, nations
   const landCells = []; for (let i = 0; i < n; i++) if (land[i]) landCells.push(i);
-  const civ = W.civ = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { colonists: !simLegacy }));
-  if (cs.civTemp !== 'off') { const base = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { civTemp: 'off', colonists: !simLegacy })); civ.baseline = { popTemp: base.popTemp, nations: base.nations.length }; }
+  const civ = W.civ = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { sim: simVer }));
+  if (cs.civTemp !== 'off') { const base = CivSim.run(W, { order: riverOrder, lake: LK }, Object.assign({}, cs, { civTemp: 'off', sim: simVer })); civ.baseline = { popTemp: base.popTemp, nations: base.nations.length }; }
   const PP = civ.P; let maxP = 0; for (const i of landCells) if (PP[i] > maxP) maxP = PP[i];
   const isPeak = i => { const [x, y] = xy(i); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dy) continue; const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; if (PP[Y * cols + X] > PP[i]) return false; } return true; };
   const okSite = i => land[i] && !m.paths.river[i] && !m.paths.wriver[i] && !reserved(...xy(i));
@@ -2881,7 +2918,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (o.heritage && o.settle) {
     for (const nt of civ.nations) if (!nt.alive && (nt.peak || 0) >= 3) {
       const [x, y] = xy(nt.core); placed.ruins.push(nt.core);
-      const why1 = `Ruins of ${nt.name}, capital of a realm that rose ${histAgo((ages - nt.born) * 50)} and fell ${histAgo((ages - nt.fell) * 50)}` + (nt.cause >= 0 && civ.nations[nt.cause] ? `, when ${civ.nations[nt.cause].name} took it.` : ', when its people dwindled away.');
+      const why1 = `Ruins of ${nt.name}, capital of a realm that rose ${histAgo((ages - nt.born) * 50)} and fell ${histAgo((ages - nt.fell) * 50)}` + (nt.cause >= 0 && civ.nations[nt.cause] ? `, when ${civ.nations[nt.cause].name} took it.` : nt.collapsed ? ', when it collapsed into a dark age.' : ', when its people dwindled away.');
       for (const [X, Y] of footprint(x, y, 3)) note(Y * cols + X, 'ruins', why1);
       for (const [X, Y] of footprint(x, y, 3)) { const j = Y * cols + X; if (land[j] && !pathAt(j) && !mkCells.has(j) && !SETTLED.has(tid(j)) && R() < 0.55) setT(j, 'ruins'); }
     }
@@ -3151,8 +3188,8 @@ function queryHtml(x, y) {
       const when = histAgo((c.ages - t) * 50), a = nat(to), b = nat(from);
       let s;
       if (a && !b) s = a.born === t ? (a.core === i ? `${realm(to)} was founded here, with this as its capital.` : `became part of ${realm(to)} as it was founded.`) : `taken into ${realm(to)}.`;
-      else if (a && b) s = `taken by ${realm(to)} from ${realm(from)}.`;
-      else if (b) s = b.fell === t ? `left unruled when ${realm(from)} fell${nat(b.cause) ? ' to ' + realm(b.cause) : ''}.` : `${realm(from)} lost its hold here.`;
+      else if (a && b) s = a.born === t && a.parent === from ? `broke away from ${realm(from)} to form ${realm(to)}${a.core === i ? ', with this as its capital' : ''}.` : `taken by ${realm(to)} from ${realm(from)}.`;
+      else if (b) s = b.fell === t ? `left unruled when ${realm(from)} ${b.collapsed ? 'collapsed' : 'fell'}${nat(b.cause) ? ' to ' + realm(b.cause) : ''}.` : (c.crises || []).some(k => k.kind === 'decline' && k.from === from && k.t === t) ? `${realm(from)} fell into decline and lost its hold here.` : `${realm(from)} lost its hold here.`;
       if (s) R2.push(`<i>${when[0].toUpperCase() + when.slice(1)}:</i> ${s}`);
     }
     const now = nat(c.owner[i]);
@@ -3234,7 +3271,7 @@ function openHistory() {
   const ticks = [`<i class="era" style="left:${HIST_SPLIT / 10}%" title="Farming begins" data-v="${HIST_SPLIT}"></i>`];
   for (const k of c.colonies || []) ticks.push(`<i class="col" style="left:${histVal(c, c.mig + k.t) / 10}%" title="Settlers found ${histName(((map.gen && map.gen.climate && map.gen.climate.seed) || climate.seed) + '|' + k.to)}" data-v="${histVal(c, c.mig + k.t)}"></i>`);
   for (const nt of c.nations) {
-    ticks.push(`<i class="rose" style="left:${histVal(c, c.mig + nt.born) / 10}%" title="${nt.name || 'A realm'} rises" data-v="${histVal(c, c.mig + nt.born)}"></i>`);
+    ticks.push(`<i class="rose" style="left:${histVal(c, c.mig + nt.born) / 10}%" title="${nt.name || 'A realm'} ${nt.parent >= 0 && c.nations[nt.parent] ? 'breaks away from ' + c.nations[nt.parent].name : 'rises'}" data-v="${histVal(c, c.mig + nt.born)}"></i>`);
     if (!nt.alive) ticks.push(`<i class="fell" style="left:${histVal(c, c.mig + nt.fell) / 10}%" title="${nt.name || 'A realm'} falls" data-v="${histVal(c, c.mig + nt.fell)}"></i>`);
   }
   $('#histTicks').innerHTML = ticks.join('');
@@ -3266,7 +3303,8 @@ function histLabel() {
     const rose = c.nations.filter(nt => nt.born <= T && nt.born > T - 4), fell = c.nations.filter(nt => !nt.alive && nt.fell <= T && nt.fell > T - 4);
     const sd = (map.gen && map.gen.climate && map.gen.climate.seed) || climate.seed;
     const col = (c.colonies || []).filter(k => k.t <= T && k.t > T - 4);
-    const ev = [...col.map(k => `settlers${nat0(k.owner) ? ' from <b>' + nat0(k.owner).name + '</b>' : ''} found <b>${histName(sd + '|' + k.to)}</b>`), ...rose.map(nt => `<b>${nt.name}</b> rises`), ...fell.map(nt => `<b>${nt.name}</b> falls` + (nt.cause >= 0 && c.nations[nt.cause] ? ' to ' + c.nations[nt.cause].name : ''))];
+    const ev = [...col.map(k => `settlers${nat0(k.owner) ? ' from <b>' + nat0(k.owner).name + '</b>' : ''} found <b>${histName(sd + '|' + k.to)}</b>`), ...rose.map(nt => nat0(nt.parent) ? `<b>${nt.name}</b> breaks away from <b>${nat0(nt.parent).name}</b>` : `<b>${nt.name}</b> rises`),
+      ...(c.crises || []).filter(k => k.kind === 'decline' && k.t <= T && k.t > T - 4).map(k => `<b>${c.nations[k.from].name}</b> falls into decline`), ...fell.map(nt => `<b>${nt.name}</b> ${nt.collapsed ? 'collapses' : 'falls'}` + (nt.cause >= 0 && c.nations[nt.cause] ? ' to ' + c.nations[nt.cause].name : ''))];
     body = `<i>Age of realms.</i> ${alive.length ? alive.length + ' realm' + (alive.length === 1 ? '' : 's') + ' stand' + (alive.length === 1 ? 's' : '') : 'No realms yet; farming spreads'}.` + (ev.length ? ' ' + (ev.join(', ') + '.').replace(/^./, ch => ch.toUpperCase()) : '');
   }
   $('#histText').innerHTML = `<b>${head}</b><br>${body}`;
@@ -3396,6 +3434,7 @@ const CLIMATE_UI = [
   ['civTempWeight', 'Temperature weight', 'range', 0, 1, 0.05, '', 'How strongly the temperature fit limits population. 1 = strict spec (H = T × W × B)'],
   ['civRiverKm', 'River reach', 'range', 5, 100, 5, ' km', 'How far a major river or lake makes dry land farmable (the Nile effect)'],
   ['civConnect', 'Contact & trade', 'range', 0, 2, 0.1, '×', 'How much neighbours speed up technology. 0 = population only'],
+  ['civTurmoil', 'Turmoil', 'range', 0, 3, 0.1, '×', 'How often realms suffer crises: provinces breaking away, decline, and neighbours moving in to conquer. Big and old realms are most at risk. 0 = realms never weaken.'],
   ['civMismatch', 'Climate frontiers', 'range', 0, 3, 0.1, '×', 'How hard nations find it to expand into a different climate. 0 = no effect'],
   ['civAges', 'History length', 'range', 10, 150, 5, ' × 50 yr'],
   ['Advanced civilization'],
@@ -3519,10 +3558,10 @@ function recoverWorld() {
   const keepMap = map, cIn = $('#genCols').value, rIn = $('#genRows').value;
   let trial = null, W = null;
   $('#genCols').value = keepMap.cols; $('#genRows').value = keepMap.rows;
-  simLegacy = true;
+  simVer = 1;
   try { generate(genOpts, true); trial = map; W = lastWorld; }
   catch (e) { trial = null; }
-  finally { map = keepMap; simLegacy = false; $('#genCols').value = cIn; $('#genRows').value = rIn; }
+  finally { map = keepMap; simVer = SIM_VERSION; $('#genCols').value = cIn; $('#genRows').value = rIn; }
   if (!trial || trial.cols !== keepMap.cols || trial.rows !== keepMap.rows) { lastWorld = null; return false; }
   let g = 0, t = 0, n = keepMap.ground.length;
   for (let i = 0; i < n; i++) { if (trial.ground[i] === keepMap.ground[i]) g++; if (trial.terr[i] === keepMap.terr[i]) t++; }
@@ -3538,10 +3577,10 @@ function rebuildWorld() {
   const keepMap = map, keepClimate = climate, cIn = $('#genCols').value, rIn = $('#genRows').value;
   $('#genCols').value = keepMap.cols; $('#genRows').value = keepMap.rows;
   climate = Object.assign({}, WorldGen.DEFAULTS, g.climate);
-  simLegacy = !(g.sim >= 2);
+  simVer = g.sim || 1;
   try { generate(g.opts, true); if (lastWorld) lastWorld.genId = g.id; }
   catch (e) { lastWorld = null; }
-  finally { map = keepMap; climate = keepClimate; simLegacy = false; $('#genCols').value = cIn; $('#genRows').value = rIn; }
+  finally { map = keepMap; climate = keepClimate; simVer = SIM_VERSION; $('#genCols').value = cIn; $('#genRows').value = rIn; }
 }
 function layerCanvas(id) {
   if (!worldReady()) return null;
