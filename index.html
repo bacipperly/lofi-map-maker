@@ -2144,8 +2144,8 @@ $('#editGlyphBtn').onclick = () => openEditor(cur);
 // grouped for the panel; GEN_OPTS stays a flat list of [key, label]
 const GEN_GROUPS = [
   ['Land', [['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland']]],
-  ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves']]],
-  ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['canals', 'Canals & aqueducts'], ['sea', 'Sea routes & boats'],
+  ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves'], ['flats', 'Tidal flats (hatch)']]],
+  ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['canals', 'Canals & aqueducts'], ['rail', 'Railways'], ['walls', 'City & frontier walls'], ['plazas', 'City squares (blocks)'], ['sea', 'Sea routes & boats'],
     ['farms', 'Farmland, fences & windmills'], ['heritage', 'Graveyards, ruins, temples & shrines'], ['forts', 'Watchtowers, keeps, gates & flags'], ['outposts', 'Lighthouses, wells, caves, camps & signs']]],
   ['Landmarks', [['poi', 'Landmarks (mine, dragon, inn, skulls…)'], ['treasure', 'Treasure & mysteries (chest, key, gem, portal…)']]],
   ['Map dressing', [['compass', 'Compass'], ['title', 'Title label']]],
@@ -2187,6 +2187,15 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     let deepest = 0; for (const c of cells) deepest = Math.max(deepest, W.fillM[c] - W.heightM[c]);
     for (const c of cells) { lakeSize[c] = cells.length; lakeDeep[c] = deepest > 0 ? (W.fillM[c] - W.heightM[c]) / deepest : 0; }
   }
+  // tidal flats: mud and sand bared at low tide, where the coast is low and wet (marsh, wetland) or a
+  // river meets the sea; a band one cell wide, two at river mouths
+  const lowWet = j => land[j] && H[j] < 30 && isBiome(j, 'wetland');
+  const flowCut = (() => { const f = []; for (let i = 0; i < n; i++) if (land[i]) f.push(W.flow[i]); f.sort((a, b) => b - a); return f[Math.floor(f.length * 0.01)] || Infinity; })();
+  const tidal = (i, d) => {
+    const [x, y] = xy(i); let wet = 0, mouth = false;
+    for (let dy = -d; dy <= d; dy++) for (let dx = -d; dx <= d; dx++) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (lowWet(j)) wet++; if (land[j] && W.flow[j] >= flowCut) mouth = true; }
+    return d === 1 ? (wet >= 2 || mouth) && R() < 0.7 : mouth && R() < 0.35;
+  };
   // ground: land, dithered shallows, waves out at sea
   for (let i = 0; i < n; i++) {
     const [x, y] = xy(i);
@@ -2201,6 +2210,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       m.terr[i] = lb.idx; m.vari[i] = deep ? 2 + ((R() * 2) | 0) : pickVariant(lb, R); continue;
     }
     const d = W.distLand[i];
+    if (o.flats && d <= 2 && tidal(i, d)) { m.ground[i] = GROUND.find(g => g.id === 'hatch').gval; continue; }
     if (o.shore && d === 1) m.ground[i] = 2;
     else if (o.shore && d === 2) m.ground[i] = R() < 0.55 ? 2 : 3;
     else if (o.shore && d === 3 && R() < 0.5) m.ground[i] = 3;
@@ -2496,6 +2506,15 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   const cellCost = (j, type) => {
     if (!land[j]) return Infinity;
     if (rock(j)) return type === 'road' && m.terr[j] !== TERRAIN_BY.volcano.idx ? (m.paths.tunnel[j] ? 2 : 7) : Infinity;
+    if (type === 'rail') {
+      // railways want flat, open ground: hills and forests are dear, mountains dearer; they share
+      // their own line, and only cross roads
+      if (m.paths.rail[j]) return 0.3;
+      let c = 1 + wobble[j] * 0.3 + (H[j] > cs.hillLine ? 5 : 0) + (m.paths.road[j] ? 3 : 0);
+      const tv = m.terr[j]; if (tv) c += (tcost[TERRAIN[tv - 1].id] || 0) * 1.5;
+      if (m.paths.river[j] || m.paths.wriver[j] || m.paths.canal[j]) c += 4;
+      return c;
+    }
     if (m.paths.road[j]) return 0.25;
     if (type === 'trail' && m.paths.trail[j]) return 0.35;
     let c = 1 + wobble[j] * 0.6;
@@ -2504,7 +2523,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     return c;
   };
   function route(a, b, type) {
-    const turn = type === 'road' ? 2.5 : 1.2;
+    const turn = type === 'rail' ? 4 : type === 'road' ? 2.5 : 1.2;   // railways bend least
     const dist = new Float64Array(n * 4).fill(Infinity), prev = new Int32Array(n * 4).fill(-1), heap = [];
     const push = (c, st) => { heap.push([c, st]); let k = heap.length - 1; while (k > 0) { const pk = (k - 1) >> 1; if (heap[pk][0] <= heap[k][0]) break; [heap[pk], heap[k]] = [heap[k], heap[pk]]; k = pk; } };
     const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let sm = k; if (l < heap.length && heap[l][0] < heap[sm][0]) sm = l; if (r < heap.length && heap[r][0] < heap[sm][0]) sm = r; if (sm === k) break; [heap[sm], heap[k]] = [heap[k], heap[sm]]; k = sm; } } return top; };
@@ -2564,8 +2583,40 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       if (extra && extra[2] < avg * 1.6 && R() < 0.7) lay(route(vill[extra[0]], vill[extra[1]], 'trail'), 'trail');
     }
   }
+  // railways: the most advanced living nation links its capital to its biggest towns, late in the
+  // history (a nation needs to have lasted a while), along flat open ground
+  const railTech = civ.nations.filter(nt => nt.alive && civ.years / 50 - nt.born >= 20).sort((a, b) => b.tech - a.tech)[0];
+  if (o.rail && o.settle && railTech) {
+    const k = railTech.id, stations = sites.filter(([i, kind]) => civ.owner[i] === k && kind !== 'hamlet' && i !== railTech.core).map(([i]) => i).slice(0, 3);
+    if (stations.length) {
+      let net = [railTech.core];
+      for (const st of stations) {                                         // each station joins the nearest point already on the line
+        const from = net.reduce((a, b) => dist2(st, b) < dist2(st, a) ? b : a);
+        const p = route(from, st, 'rail'); if (!p || p.length > 60) continue;
+        for (let q = 0; q + 1 < p.length; q++) connect('rail', xy(p[q]), xy(p[q + 1]));
+        net = net.concat(p);
+      }
+    }
+  }
+  // city walls: a ring round each old capital that is a city; roads pass through gates (gaps)
+  if (o.walls && o.settle) {
+    let walled = 0;
+    for (const nt of civ.nations) {
+      if (walled >= 2 || !nt.alive || civ.years / 50 - nt.born < 15) continue;
+      const site = sites.find(([i]) => i === nt.core); if (!site || site[1] !== 'city') continue;
+      const [cx, cy] = xy(nt.core), loop = [];
+      for (let k = -2; k < 2; k++) loop.push([cx + k, cy - 2]);
+      for (let k = -2; k < 2; k++) loop.push([cx + 2, cy + k]);
+      for (let k = 2; k > -2; k--) loop.push([cx + k, cy + 2]);
+      for (let k = 2; k > -2; k--) loop.push([cx - 2, cy + k]);
+      const ok = ([x, y]) => x >= 0 && y >= 0 && x < cols && y < rows && land[y * cols + x] && !m.paths.road[y * cols + x] && !m.paths.river[y * cols + x] && !m.paths.wriver[y * cols + x] && !m.paths.rail[y * cols + x] && !reserved(x, y);
+      let any = false;
+      for (let k = 0; k < loop.length; k++) { const a = loop[k], b = loop[(k + 1) % loop.length]; if (ok(a) && ok(b)) { connect('wall', a, b); any = true; } }
+      if (any) walled++;
+    }
+  }
   if (o.settle) {
-    const paint = (j, id, p) => { if (land[j] && !m.paths.road[j] && !m.paths.trail[j] && !m.paths.tunnel[j] && !m.paths.canal[j] && !m.paths.aqueduct[j] && R() < p) { const b = TERRAIN_BY[id]; m.terr[j] = b.idx; m.vari[j] = pickVariant(b, R); } };
+    const paint = (j, id, p) => { if (land[j] && !m.paths.road[j] && !m.paths.trail[j] && !m.paths.tunnel[j] && !m.paths.canal[j] && !m.paths.aqueduct[j] && !m.paths.rail[j] && !m.paths.wall[j] && R() < p) { const b = TERRAIN_BY[id]; m.terr[j] = b.idx; m.vari[j] = pickVariant(b, R); } };
     for (const [i, kind] of sites) {
       const [x, y] = xy(i);
       if (kind === 'city') { for (const [X, Y] of footprint(x, y, 5)) paint(Y * cols + X, 'village', 0.3); for (const [X, Y] of footprint(x, y, 3)) paint(Y * cols + X, 'city', 0.75); }
@@ -2581,6 +2632,37 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (land[j] && ow[j] !== ow[i] && (ow[j] < 0 || ow[i] < ow[j])) { edge[i] = 1; break; } }
       }
       for (let i = 0; i < n; i++) if (edge[i]) { const [x, y] = xy(i); for (const [dx, dy] of [[1, 0], [0, 1]]) { const X = x + dx, Y = y + dy; if (X >= cols || Y >= rows) continue; const j = Y * cols + X; if (edge[j] && ow[j] === ow[i]) connect('border', [x, y], [X, Y]); } }
+    }
+  }
+  // frontier wall: a long-lived nation fortifies its border with a living rival across open ground
+  // (the wall replaces the border line there; roads and rivers pass through)
+  if (o.walls && o.settle) {
+    const old = civ.nations.filter(nt => nt.alive && civ.years / 50 - nt.born >= 25).sort((a, b) => a.born - b.born);
+    for (const nt of old.slice(0, 1)) {
+      const k = nt.id, front = new Uint8Array(n);
+      for (const i of landCells) {
+        if (civ.owner[i] !== k || H[i] > cs.alpineLine || m.terr[i] === TERRAIN_BY.village.idx || m.terr[i] === TERRAIN_BY.city.idx || m.paths.road[i] || m.paths.river[i] || m.paths.wriver[i] || m.paths.canal[i]) continue;
+        const [x, y] = xy(i);
+        for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const b = civ.owner[Y * cols + X]; if (b >= 0 && b !== k && civ.nations[b].alive) { front[i] = 1; break; } }
+      }
+      let cells = 0; for (let i = 0; i < n; i++) cells += front[i];
+      if (cells < 4) continue;
+      for (let i = 0; i < n; i++) if (front[i]) {
+        const [x, y] = xy(i);
+        for (const [dx, dy] of [[1, 0], [0, 1]]) { const X = x + dx, Y = y + dy; if (X < cols && Y < rows && front[Y * cols + X]) connect('wall', [x, y], [X, Y]); }
+        m.paths.border[i] = 0;
+      }
+      // a border cell next to the wall loses its link into the wall cell
+      for (let i = 0; i < n; i++) if (m.paths.border[i]) { const [x, y] = xy(i); for (const [dx, dy, bit] of [[0, -1, 1], [1, 0, 2], [0, 1, 4], [-1, 0, 8]]) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < cols && Y < rows && front[Y * cols + X]) m.paths.border[i] &= ~bit; } }
+    }
+  }
+  // city squares: paved open squares at the heart of the big cities
+  if (o.plazas && o.settle) {
+    for (const [c, kind] of sites) {
+      if (kind !== 'city') continue;
+      const cells = []; const [cx, cy] = xy(c);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = cx + dx, Y = cy + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if ((dx || dy) && land[j] && m.terr[j] === TERRAIN_BY.city.idx && !m.paths.road[j] && !m.paths.rail[j] && !m.paths.wall[j] && !m.markers.some(k => k.x === X && k.y === Y)) cells.push(j); }
+      shuffle(cells).slice(0, 1 + (R() < 0.5 ? 1 : 0)).forEach(j => { m.terr[j] = 0; m.ground[j] = GROUND.find(g => g.id === 'blocks').gval; });
     }
   }
   // harbour
