@@ -119,6 +119,14 @@ summary button{padding:1px 6px;font-size:10px}
 #genChecks label{display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer}
 #genChecks label input{accent-color:var(--acc)}
 #genChecks .gc-g{margin-bottom:6px}
+#queryCard{position:fixed;right:12px;top:56px;width:330px;max-height:calc(100vh - 110px);overflow-y:auto;background:#111e;border:1px solid #3a3a3a;border-radius:5px;padding:10px 12px 8px;font-size:11px;line-height:1.5;color:#ccc;z-index:20;box-shadow:0 6px 24px #000a}
+#queryCard .qh{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}
+#queryCard .qh b{color:var(--acc);font-weight:normal;letter-spacing:1px;flex:1}
+#queryCard .qh button{padding:0 6px;font-size:11px}
+#queryCard h4{margin:9px 0 2px;font-size:10px;font-weight:normal;letter-spacing:2px;text-transform:uppercase;color:var(--dim)}
+#queryCard p{margin:0 0 3px}
+#queryCard p i{color:var(--dim);font-style:normal}
+#queryCard .it{color:#eee}
 #civReport{font-size:10.5px;line-height:1.45;color:#bbb;border-top:1px solid var(--line);margin-top:10px;padding-top:8px}
 #civReport:empty{display:none}
 #civReport b{color:var(--acc);font-weight:normal}
@@ -208,6 +216,7 @@ summary button{padding:1px 6px;font-size:10px}
     <button data-tool="erase">Erase<kbd>E</kbd></button>
     <button data-tool="fill">Fill<kbd>G</kbd></button>
     <button data-tool="pick">Pick<kbd>I</kbd></button>
+    <button data-tool="query" title="Click a tile to read its history">Query<kbd>Q</kbd></button>
     <button data-tool="text">Text<kbd>T</kbd></button>
     <button data-tool="move">Move<kbd>V</kbd></button>
   </div>
@@ -278,7 +287,7 @@ HAUNT</textarea>
   </div>
 </div>
 
-<main id="main"><div id="stage"><canvas id="view"></canvas></div><div id="status"></div></main>
+<main id="main"><div id="stage"><canvas id="view"></canvas></div><div id="status"></div><div id="queryCard" hidden></div></main>
 </div>
 
 <script>
@@ -880,6 +889,10 @@ HAUNT</textarea>
 
     // --- history
     const P = new Float64Array(n), Ppk = new Float64Array(n), owner = new Int16Array(n).fill(-1), tech = new Float64Array(regs.length);
+    // for the Query tool's tile histories: when people first reached each place (a step of the
+    // migration era, or MIG + an agricultural tick), the tick of its peak, and each change of ruler
+    const arrive = new Int16Array(n).fill(-1), PpkT = new Int16Array(n).fill(-1), rule = new Array(n).fill(null), own0 = new Int16Array(n).fill(-1);
+    const markArrivals = step => { for (let i = 0; i < n; i++) if (arrive[i] < 0 && P[i] > 0.5) arrive[i] = step; };
     const nations = [], ages = Math.round(s.civAges);
     const emergePop = s.civEmerge * 1000, annexNeed = emergePop * 0.06;
     if (seed >= 0) { P[seed] = 200; masses[mass[seed]].landed = true; }
@@ -913,13 +926,16 @@ HAUNT</textarea>
     // Migration era (spec §7): foragers spread from the landing over ~60,000 years in 500-year steps,
     // at hunter-gatherer density; land far from the landing is reached late and stays thinly peopled
     const MIG = 120;
-    for (let t = 0; t < MIG; t++) { const front = aMax * (t + 1) / (MIG * 0.8); landBoats(front); grow(2, 0.3, front); }
+    for (let t = 0; t < MIG; t++) { const front = aMax * (t + 1) / (MIG * 0.8); landBoats(front); grow(2, 0.3, front); markArrivals(t); }
     // Agricultural era onward: 50-year ticks, farming density, tech and nations
+    function recordRule(t) { for (let i = 0; i < n; i++) if (owner[i] !== own0[i]) { (rule[i] || (rule[i] = [])).push([t, owner[i], own0[i]]); own0[i] = owner[i]; } }
     for (let t = 0; t < ages; t++) {
       const front = Infinity;
+      if (t > 0) recordRule(t - 1);
       if (t === 0) landBoats(front);
       grow(KBASE, GROW, front);
-      for (let i = 0; i < n; i++) if (P[i] > Ppk[i]) Ppk[i] = P[i];      // each place's peak, to spot abandoned towns
+      for (let i = 0; i < n; i++) if (P[i] > Ppk[i]) { Ppk[i] = P[i]; PpkT[i] = t; }   // each place's peak, to spot abandoned towns
+      markArrivals(MIG + t);
       // tech per region: population and contact (gravity connectivity)
       const rp = regs.map(r => r.cells.reduce((a, c) => a + P[c], 0));
       const C = regs.map((_, a) => { if (!live[a]) return 0; let c = 0; regs.forEach((_, b) => { if (b !== a && live[b]) { const d = regCost(a, b); if (d < Infinity) c += rp[b] / Math.pow(Math.max(1, d), GRAVITY); } }); return c; });
@@ -956,13 +972,14 @@ HAUNT</textarea>
       for (const nt of nations) {
         if (!nt.alive) continue;
         let pop = 0, cells = 0; for (let i = 0; i < n; i++) if (owner[i] === nt.id) { pop += P[i]; cells++; }
-        nt.cells = cells; nt.pop = pop; nt.peak = Math.max(nt.peak || 0, cells);
-        if (owner[nt.core] !== nt.id || (t - nt.born > 6 && pop < emergePop * 0.25)) { nt.alive = false; nt.fell = t; for (let i = 0; i < n; i++) if (owner[i] === nt.id) owner[i] = -1; }
+        nt.cells = cells; nt.pop = pop; nt.peak = Math.max(nt.peak || 0, cells); if (!nt.peakT || cells >= nt.peak) nt.peakT = t;
+        if (owner[nt.core] !== nt.id || (t - nt.born > 6 && pop < emergePop * 0.25)) { nt.cause = owner[nt.core] !== nt.id ? owner[nt.core] : -1; nt.alive = false; nt.fell = t; for (let i = 0; i < n; i++) if (owner[i] === nt.id) owner[i] = -1; }
       }
     }
     let pTot = 0, pT = 0, lT = 0, lN = 0;
+    if (ages) recordRule(ages - 1);
     for (let i = 0; i < n; i++) if (dry(i)) { lT += w.temp[i]; lN++; if (P[i] > 0) { pTot += P[i]; pT += P[i] * w.temp[i]; } }
-    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, owner, nations, region, seed, peak, years: ages * 50,
+    return { H, T, W: Wt, B, F, A, aMax, P, Ppk, PpkT, arrive, rule, mig: MIG, ages, owner, nations, region, seed, peak, years: ages * 50,
       pop: pTot, popTemp: pTot ? pT / pTot : NaN, landTemp: lN ? lT / lN : NaN };
   }
 
@@ -1330,6 +1347,7 @@ let saveTimer = 0;
 function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { localStorage.setItem('lofimap.v1', JSON.stringify(serialize(map))); } catch (e) {} }, 400); }
 
 /* ---------------- UI state ---------------- */
+let queryCell = null, upCache = null;   // the Query tool's tile and its cached river catchments
 let tool = 'pick', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
 const TH = () => map._merged || (map._merged = (t => { if (!t.canal) t.canal = t.river; if (!t.aqueduct) t.aqueduct = t.wall || t.ink; return t; })(Object.assign({}, THEMES[map.theme] || THEMES.haunt, map.custom || {})));
 function addTint(hex) {
@@ -1585,6 +1603,7 @@ function present() {
     for (let x = 1; x < map.cols; x++) dx.fillRect(x * cs, 0, 1, view.height);
     for (let y = 1; y < map.rows; y++) dx.fillRect(0, y * cs, view.width, 1);
   }
+  if (queryCell && tool === 'query') { dx.strokeStyle = '#f0882a'; dx.lineWidth = 2; dx.strokeRect(queryCell.x * cs + 1, queryCell.y * cs + 1, cs - 2, cs - 2); }
   if (!hover || panning) return;
   const { x, y } = hover;
   dx.save();
@@ -1732,6 +1751,7 @@ view.addEventListener('pointerdown', e => {
   }
   const p = evPos(e); if (!inb(p.x, p.y)) return;
   if (tool === 'pick') { pickAt(p.x, p.y); return; }
+  if (tool === 'query') { queryAt(p.x, p.y); return; }
   if (tool === 'text') { textClick(p); return; }
   if (tool === 'move') {
     const hitL = [...map.labels].reverse().find(L => { const b = labelBox(L); return p.px >= b.x && p.px < b.x + b.w && p.py >= b.y && p.py < b.y + b.h; });
@@ -1855,7 +1875,7 @@ function select(item) {
   if (tool !== 'draw' && !(tool === 'fill' && (item.kind === 'ground' || item.kind === 'terrain'))) tool = 'draw';
   highlight(); needPresent = true;
 }
-function setTool(t) { tool = t; highlight(); needPresent = true; }
+function setTool(t) { tool = t; if (t !== 'query') closeQuery(); highlight(); needPresent = true; }
 document.querySelectorAll('#tools button').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 $('#size').oninput = e => { brushSize = +e.target.value; $('#sizeOut').textContent = brushSize; needPresent = true; };
 $('#density').oninput = e => { if (cur.kind === 'terrain') { cur.density = +e.target.value; $('#densOut').textContent = cur.density + '%'; } };
@@ -1996,7 +2016,8 @@ document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && k === 'y') { e.preventDefault(); redo(); return; }
   if (e.metaKey || e.ctrlKey) return;
   if (k === ' ') { spaceDown = true; e.preventDefault(); return; }
-  const tools = { b: 'draw', e: 'erase', g: 'fill', i: 'pick', t: 'text', v: 'move' };
+  if (k === 'escape' && queryCell) { closeQuery(); return; }
+  const tools = { b: 'draw', e: 'erase', g: 'fill', i: 'pick', q: 'query', t: 'text', v: 'move' };
   if (tools[k]) return setTool(tools[k]);
   if (k === '[') setSize(brushSize - 1);
   if (k === ']') setSize(brushSize + 1);
@@ -2171,6 +2192,11 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   m.gen = { id: used.seed + ':' + Date.now().toString(36) + ':' + ((Math.random() * 1e6) | 0), climate: used, opts: { ...o } };
   const cols = m.cols, rows = m.rows, n = cols * rows;
   const W = WorldGen.generate(cols, rows, climate); lastWorld = W; W.genId = m.gen.id;
+  // why each thing was placed, for the Query tool: cell -> { item id -> [reasons] }. None of this may
+  // draw from R(): replaying a seed has to give exactly the same map.
+  const why = W.why = new Map();
+  const note = (j, id, text) => { if (j == null || j < 0 || !text) return; let o2 = why.get(j); if (!o2) why.set(j, o2 = {}); const a = o2[id] || (o2[id] = []); if (!a.includes(text) && a.length < 4) a.push(text); };
+  const nm = j => histName(climate.seed + '|' + j);
   const LK = W.lake, land = W.land.map((v, i) => v && LK[i] !== 1 ? 1 : 0);   // lake water is not land
   const R = W.rand, H = W.heightM, T = W.temp, M = W.moist, BIO = WorldGen.BIOMES, cs = W.settings;
   const xy = i => [i % cols, (i / cols) | 0];
@@ -2195,9 +2221,11 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   // river meets the sea; a band one cell wide, two at river mouths
   const lowWet = j => land[j] && H[j] < 30 && isBiome(j, 'wetland');
   const flowCut = (() => { const f = []; for (let i = 0; i < n; i++) if (land[i]) f.push(W.flow[i]); f.sort((a, b) => b - a); return f[Math.floor(f.length * 0.01)] || Infinity; })();
+  let tidalMouth = false;
   const tidal = (i, d) => {
     const [x, y] = xy(i); let wet = 0, mouth = false;
     for (let dy = -d; dy <= d; dy++) for (let dx = -d; dx <= d; dx++) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (lowWet(j)) wet++; if (land[j] && W.flow[j] >= flowCut) mouth = true; }
+    tidalMouth = mouth;
     return d === 1 ? (wet >= 2 || mouth) && R() < 0.7 : mouth && R() < 0.35;
   };
   // ground: land, dithered shallows, waves out at sea
@@ -2214,7 +2242,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       m.terr[i] = lb.idx; m.vari[i] = deep ? 2 + ((R() * 2) | 0) : pickVariant(lb, R); continue;
     }
     const d = W.distLand[i];
-    if (o.flats && d <= 2 && tidal(i, d)) { m.ground[i] = GROUND.find(g => g.id === 'hatch').gval; continue; }
+    if (o.flats && d <= 2 && tidal(i, d)) { m.ground[i] = GROUND.find(g => g.id === 'hatch').gval; note(i, 'hatch', tidalMouth ? 'Tidal flats: mud bared at low tide where a big river meets the sea.' : 'Tidal flats: mud bared at low tide off a low, marshy coast.'); continue; }
     if (o.shore && d === 1) m.ground[i] = 2;
     else if (o.shore && d === 2) m.ground[i] = R() < 0.55 ? 2 : 3;
     else if (o.shore && d === 3 && R() < 0.5) m.ground[i] = 3;
@@ -2364,6 +2392,10 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     sites.push([i, kind]); count[kind]++;
   }
   civ.sites = count;
+  civ.siteList = sites.map(([i, kind]) => ({ i, kind, name: nm(i) }));
+  civ.nations.forEach(nt => { nt.name = nm(nt.core); });
+  const realm = k => k >= 0 && civ.nations[k] ? 'the realm of ' + civ.nations[k].name : 'no realm';
+  const KIND = { city: 'city', town: 'town', hamlet: 'hamlet' };
   const capitals = new Set(civ.nations.filter(nt => nt.alive).map(nt => nt.core));
   const vill = sites.filter(([, k]) => k !== 'hamlet').slice(0, Math.max(3, Math.min(40, Math.round(10 * scale)))).map(([i]) => i);
   if (!vill.length && sites.length) vill.push(sites[0][0]);
@@ -2413,6 +2445,8 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       if (dry.length < 2 || dry.some(j => used[j]) || dry.filter(ruled).length < dry.length * 0.6) return false;
       for (let k = 0; k + 1 < path.length; k++) connect('canal', xy(path[k]), xy(path[k + 1]));
       for (const j of dry) { used[j] = 1; const tv = m.terr[j]; if (tv && !['city', 'village', 'tents'].includes(TERRAIN[tv - 1].id)) m.terr[j] = 0; }
+      const CW = { supply: 'Supply canal dug by {r} to bring water to an inland city.', link: 'Link canal dug by {r} to join two river systems.', ship: 'Ship canal cut through a narrow neck of land by {r}, so ships need not sail the long way round.' };
+      for (const j of path) note(j, 'canal', CW[kind].replace('{r}', realm(civ.owner[dry[0]])));
       canals.push({ kind, cells: dry.length }); return true;
     };
     if (living.length) {
@@ -2494,6 +2528,9 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         for (const j of path) { const tv = m.terr[j]; if (land[j] && tv && !['city', 'village', 'tents', 'snow', 'ice'].includes(TERRAIN[tv - 1].id)) m.terr[j] = 0; }
         const src = path[0];                                              // the route is traced back from the source
         if (!named(src) && !m.markers.some(k => Math.abs(k.x - src % cols) < 2 && Math.abs(k.y - ((src / cols) | 0)) < 2)) m.markers.push({ id: 'spring', x: src % cols, y: (src / cols) | 0, t: 0 });
+        { const sd = springAt.has(src) ? 'a spring' : m.paths.river[src] || m.paths.wriver[src] ? 'a river' : LK[src] === 1 ? 'a lake' : 'a hill stream';
+          for (const j of path) note(j, 'aqueduct', `Aqueduct built by ${realm(civ.owner[c0])}, carrying water by gravity from ${sd} ${Math.round((LK[src] === 1 ? W.fillM[src] : H[src]) - H[c0])} m above down to ${nm(c0)}, a dry city.`);
+          note(src, 'spring', 'Source of the aqueduct to ' + nm(c0) + '.'); }
         canals.push({ kind: 'aqueduct', cells: path.length - 1 });
         break;                                                            // one per map: a rare, prized work
       }
@@ -2555,9 +2592,10 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     const path = []; for (let st = end; ; st = prev[st]) { path.push(st >> 2); if (prev[st] < 0) break; }
     return path.reverse();
   }
-  function lay(path, type) {
+  function lay(path, type, reason) {
     if (!path) return;
     const wasRoad = path.map(i => m.paths.road[i]);
+    if (reason) path.forEach((i, k) => { if (type === 'trail' && wasRoad[k]) return; for (const r of [].concat(reason)) note(i, m.paths.tunnel[i] || (type === 'road' && rock(i)) ? 'tunnel' : type, r); });
     for (let j = 0; j + 1 < path.length; j++) {
       const p = path[j], q = path[j + 1];
       if (type === 'trail') {
@@ -2583,8 +2621,8 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       const d = dist2(vill[p], vill[q]); if (!extra || d < extra[2]) extra = [p, q, d];
     }
     if (o.roads) {
-      edges.sort((x, y) => x[2] - y[2]).forEach(e => { const p = route(vill[e[0]], vill[e[1]], 'road'); lay(p, 'road'); if (p && p.length > longest.length) longest = p; });
-      if (extra && extra[2] < avg * 1.6 && R() < 0.7) lay(route(vill[extra[0]], vill[extra[1]], 'trail'), 'trail');
+      edges.sort((x, y) => x[2] - y[2]).forEach(e => { const p = route(vill[e[0]], vill[e[1]], 'road'); lay(p, 'road', ['Part of the road network joining the towns by their shortest links.', `Between ${nm(vill[e[0]])} and ${nm(vill[e[1]])}.`]); if (p && p.length > longest.length) longest = p; });
+      if (extra && extra[2] < avg * 1.6 && R() < 0.7) lay(route(vill[extra[0]], vill[extra[1]], 'trail'), 'trail', `Trail between ${nm(vill[extra[0]])} and ${nm(vill[extra[1]])}: a shortcut that closes a loop in the road network.`);
     }
   }
   // railways: the most advanced living nation links its capital to its biggest towns, late in the
@@ -2598,6 +2636,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         const from = net.reduce((a, b) => dist2(st, b) < dist2(st, a) ? b : a);
         const p = route(from, st, 'rail'); if (!p || p.length > 60) continue;
         for (let q = 0; q + 1 < p.length; q++) connect('rail', xy(p[q]), xy(p[q + 1]));
+        for (const q of p) { note(q, 'rail', `Built by ${realm(k)}, the most advanced realm, over flat, open ground.`); note(q, 'rail', `On the line from ${railTech.name} to ${nm(st)}.`); }
         net = net.concat(p);
       }
     }
@@ -2615,7 +2654,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       for (let k = 2; k > -2; k--) loop.push([cx - 2, cy + k]);
       const ok = ([x, y]) => x >= 0 && y >= 0 && x < cols && y < rows && land[y * cols + x] && !m.paths.road[y * cols + x] && !m.paths.river[y * cols + x] && !m.paths.wriver[y * cols + x] && !m.paths.rail[y * cols + x] && !reserved(x, y);
       let any = false;
-      for (let k = 0; k < loop.length; k++) { const a = loop[k], b = loop[(k + 1) % loop.length]; if (ok(a) && ok(b)) { connect('wall', a, b); any = true; } }
+      for (let k = 0; k < loop.length; k++) { const a = loop[k], b = loop[(k + 1) % loop.length]; if (ok(a) && ok(b)) { connect('wall', a, b); any = true; for (const [X, Y] of [a, b]) note(Y * cols + X, 'wall', `City walls of ${nt.name}, an old capital; roads pass through gates in them.`); } }
       if (any) walled++;
     }
   }
@@ -2627,6 +2666,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       else if (kind === 'town') for (const [X, Y] of footprint(x, y, 3)) paint(Y * cols + X, 'village', 0.5);
       else { paint(i, civ.H[i] < 0.2 ? 'tents' : 'village', 0.9); continue; }
       m.markers.push({ id: capitals.has(i) ? 'castle' : 'ring', x, y, t: 0 });
+      note(i, capitals.has(i) ? 'castle' : 'ring', capitals.has(i) ? `${nm(i)}, capital of ${realm(civ.owner[i])}: the most crowded place in its realm.` : `The ${KIND[kind]} of ${nm(i)}, one of the most crowded places on the map.`);
     }
     // nation borders: trace each nation's outer ring of cells
     if (o.nations) {
@@ -2653,6 +2693,8 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       if (cells < 4) continue;
       for (let i = 0; i < n; i++) if (front[i]) {
         const [x, y] = xy(i);
+        { let rv = -1; for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < cols && Y < rows) { const b = civ.owner[Y * cols + X]; if (b >= 0 && b !== k) rv = b; } }
+          note(i, 'wall', `Frontier wall built by ${realm(k)}, the oldest living realm, against ${realm(rv)}.`); }
         for (const [dx, dy] of [[1, 0], [0, 1]]) { const X = x + dx, Y = y + dy; if (X < cols && Y < rows && front[Y * cols + X]) connect('wall', [x, y], [X, Y]); }
         m.paths.border[i] = 0;
       }
@@ -2666,7 +2708,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       if (kind !== 'city') continue;
       const cells = []; const [cx, cy] = xy(c);
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = cx + dx, Y = cy + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if ((dx || dy) && land[j] && m.terr[j] === TERRAIN_BY.city.idx && !m.paths.road[j] && !m.paths.rail[j] && !m.paths.wall[j] && !m.markers.some(k => k.x === X && k.y === Y)) cells.push(j); }
-      shuffle(cells).slice(0, 1 + (R() < 0.5 ? 1 : 0)).forEach(j => { m.terr[j] = 0; m.ground[j] = GROUND.find(g => g.id === 'blocks').gval; });
+      shuffle(cells).slice(0, 1 + (R() < 0.5 ? 1 : 0)).forEach(j => { m.terr[j] = 0; m.ground[j] = GROUND.find(g => g.id === 'blocks').gval; note(j, 'blocks', `Paved square at the heart of ${nm(c)}.`); });
     }
   }
   // harbour
@@ -2674,7 +2716,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (o.settle && o.roads && vill.length && R() < 0.8) {
     let best = null;
     for (let j = 0; j < n; j++) if (land[j] && W.distWater[j] === 1 && !m.paths.river[j]) for (const v of vill) { const d = dist2(j, v); if (d > 3 && (!best || d < best[2])) best = [j, v, d]; }
-    if (best) { const p = route(best[1], best[0], 'road'); if (p) { lay(p, 'road'); const [x, y] = xy(best[0]); m.markers.push({ id: 'anchor', x, y, t: 0 }); harbour = best[0]; } }
+    if (best) { const p = route(best[1], best[0], 'road'); if (p) { lay(p, 'road', `Road from ${nm(best[1])} down to its harbour.`); const [x, y] = xy(best[0]); m.markers.push({ id: 'anchor', x, y, t: 0 }); note(best[0], 'anchor', `Harbour of ${nm(best[1])}: the nearest stretch of coast to the towns.`); harbour = best[0]; } }
   }
   // sea routes: shipping lanes from the harbour out to sea and to another island
   if (o.sea && harbour >= 0) seaRoutes();
@@ -2723,14 +2765,15 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     const trace = t => { const p = []; for (let i = t; i >= 0; i = prev[i]) p.push(i); return p.reverse(); };
     const lane = p => {
       for (let j = 0; j + 1 < p.length; j++) connect('sea', xy(p[j]), xy(p[j + 1]));
+      for (const i of p) note(i, 'sea', isleLand >= 0 && p[p.length - 1] === isleLand ? 'Shipping lane from the harbour to the nearest other island.' : 'Shipping lane from the harbour out to the open sea.');
       for (const i of p) if (!land[i]) m.terr[i] = 0;          // clear waves under the lane so it reads
     };
     const lanes = [];
     if (edge >= 0) lanes.push(trace(edge));
-    if (isle >= 0) { const p = trace(isle); p.push(isleLand); lanes.push(p); const [x, y] = xy(isleLand); m.markers.push({ id: 'anchor', x, y, t: 0 }); }
+    if (isle >= 0) { const p = trace(isle); p.push(isleLand); lanes.push(p); const [x, y] = xy(isleLand); m.markers.push({ id: 'anchor', x, y, t: 0 }); note(isleLand, 'anchor', 'Landing on another island, at the end of the shipping lane from the harbour.'); }
     lanes.forEach(lane);
     const far = lanes.sort((a, b) => b.length - a.length)[0];
-    if (far && far.length > 10 && R() < 0.75) { const [x, y] = xy(far[Math.floor(far.length * 0.55)]); m.markers.push({ id: 'boat', x, y, t: 0 }); }
+    if (far && far.length > 10 && R() < 0.75) { const b = far[Math.floor(far.length * 0.55)], [x, y] = xy(b); m.markers.push({ id: 'boat', x, y, t: 0 }); note(b, 'boat', 'A ship out on the longest shipping lane.'); }
   }
   // ---------------------------------------------------------------- people's marks on the land
   // Everything here grows out of the history and the land: fields where towns can feed themselves,
@@ -2742,7 +2785,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   const tid = j => m.terr[j] ? TERRAIN[m.terr[j] - 1].id : '';
   const SETTLED = new Set(['village', 'city', 'tents']), OPEN = new Set(['', 'grass', 'flowers']);
   const clearCell = j => land[j] && !pathAt(j) && !nearMk(j) && !reserved(...xy(j)) && !SETTLED.has(tid(j)) && tid(j) !== 'volcano' && tid(j) !== 'lava';
-  const addMk = (id, j) => { if (j < 0) return -1; const [x, y] = xy(j); m.markers.push({ id, x, y, t: 0 }); mkCells.add(j); if (!SETTLED.has(tid(j))) m.terr[j] = 0; return j; };
+  const addMk = (id, j, reason) => { if (j < 0) return -1; const [x, y] = xy(j); m.markers.push({ id, x, y, t: 0 }); note(j, id, reason); mkCells.add(j); if (!SETTLED.has(tid(j))) m.terr[j] = 0; return j; };
   const ring = (c, r0, r1) => { const [cx, cy] = xy(c), out = [], R1 = Math.floor(r1); for (let dy = -R1; dy <= R1; dy++) for (let dx = -R1; dx <= R1; dx++) { const d = Math.hypot(dx, dy); if (d < r0 || d > r1 + 0.01) continue; const X = cx + dx, Y = cy + dy; if (X >= 0 && Y >= 0 && X < cols && Y < rows) out.push(Y * cols + X); } return out; };
   const anyOf = l => l.length ? l[(R() * l.length) | 0] : -1;
   const beside = (c, r0 = 1, r1 = 2) => anyOf(ring(c, r0, r1).filter(clearCell));
@@ -2765,12 +2808,12 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         if (!land[j] || pathAt(j) || mkCells.has(j) || reserved(...xy(j)) || LK[j] === 2) continue;
         if (civ.H[j] < 0.25 || civ.W[j] < 0.35 || H[j] > cs.hillLine) continue;
         const t = tid(j), q = OPEN.has(t) ? p : t === 'trees' ? p * 0.4 : 0;   // fields clear some woodland too
-        if (R() < q) { setT(j, 'crops'); fields.push(j); }
+        if (R() < q) { setT(j, 'crops'); fields.push(j); note(j, 'crops', `Fields of ${nm(c)}: fertile, watered land gentle enough to plough.`); }
       }
       for (const f of fields) for (const j of ring(f, 1, 1)) {
-        if (land[j] && !pathAt(j) && !mkCells.has(j) && OPEN.has(tid(j)) && isBiome(j, 'grassland', 'tempForest', 'tempRain', 'shrubland', 'hills') && R() < 0.35) setT(j, 'fences');
+        if (land[j] && !pathAt(j) && !mkCells.has(j) && OPEN.has(tid(j)) && isBiome(j, 'grassland', 'tempForest', 'tempRain', 'shrubland', 'hills') && R() < 0.35) { setT(j, 'fences'); note(j, 'fences', `Hedges and fences round the fields of ${nm(c)}, as in most temperate farm country.`); }
       }
-      if (fields.length >= 5 && mills < 3 && R() < 0.8) { const j = anyOf(fields.filter(f => !nearMk(f))); if (j >= 0) { addMk('windmill', j); mills++; } }
+      if (fields.length >= 5 && mills < 3 && R() < 0.8) { const j = anyOf(fields.filter(f => !nearMk(f))); if (j >= 0) { addMk('windmill', j, `Windmill grinding the grain of ${nm(c)}'s farm belt.`); mills++; } }
     }
   }
 
@@ -2779,18 +2822,23 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (o.heritage && o.settle) {
     for (const nt of civ.nations) if (!nt.alive && (nt.peak || 0) >= 3) {
       const [x, y] = xy(nt.core); placed.ruins.push(nt.core);
+      const why1 = `Ruins of ${nt.name}, capital of a realm that rose ${histAgo((ages - nt.born) * 50)} and fell ${histAgo((ages - nt.fell) * 50)}` + (nt.cause >= 0 && civ.nations[nt.cause] ? `, when ${civ.nations[nt.cause].name} took it.` : ', when its people dwindled away.');
+      for (const [X, Y] of footprint(x, y, 3)) note(Y * cols + X, 'ruins', why1);
       for (const [X, Y] of footprint(x, y, 3)) { const j = Y * cols + X; if (land[j] && !pathAt(j) && !mkCells.has(j) && !SETTLED.has(tid(j)) && R() < 0.55) setT(j, 'ruins'); }
     }
     let pkMax = 0; for (const j of landCells) if (civ.Ppk[j] > pkMax) pkMax = civ.Ppk[j];
+    const ancient = new Set();
     const emptied = landCells.filter(j => civ.Ppk[j] > 0.25 * pkMax && civ.P[j] < 0.15 * civ.Ppk[j] && !nearSite(j, 5) && !placed.ruins.some(r => dist2(r, j) < 5));
     // ancient ruins: places settled early in the migration era that are too poor to farm, left behind
     // once farming drew people to better land (always at least one, if any such place exists)
     if (placed.ruins.length + emptied.length < 2) {
       const early = landCells.filter(j => civ.A[j] < civ.aMax * 0.35 && civ.H[j] > 0.03 && civ.H[j] < 0.18 && !nearSite(j, 5) && !pathAt(j) && !reserved(...xy(j)));
-      emptied.push(...spaced(early, 8, 2 - placed.ruins.length - emptied.length, j => -civ.A[j]));
+      const anc = spaced(early, 8, 2 - placed.ruins.length - emptied.length, j => -civ.A[j]); anc.forEach(j => ancient.add(j)); emptied.push(...anc);
     }
     for (const c of spaced(emptied, 6, 3, j => civ.Ppk[j])) {
       placed.ruins.push(c); const [x, y] = xy(c);
+      { const ar = arriveAgo(civ, c) ?? reachAgo(civ, c), why2 = ancient.has(c) ? `Ancient ruins: foragers settled here ${ar != null ? histAgo(ar) : 'long ago'}, but the land was too poor to farm and they left for better ground.` : `Ruins of a town that peaked at about ${Math.round(civ.Ppk[c])} people ${histAgo((ages - civ.PpkT[c]) * 50)} and was later abandoned.`;
+        for (const [X, Y] of footprint(x, y, 2)) note(Y * cols + X, 'ruins', why2); }
       for (const [X, Y] of footprint(x, y, 2)) { const j = Y * cols + X; if (land[j] && !pathAt(j) && !mkCells.has(j) && R() < 0.65) setT(j, 'ruins'); }
     }
     let graves = 0;
@@ -2798,39 +2846,39 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       if (graves >= 5 || kind === 'hamlet') continue;
       const k = civ.owner[c]; if (!(kind === 'city' || (liveNat(k) && ageOf(civ.nations[k]) >= 20))) continue;
       const j = anyOf(ring(c, 2, 3).filter(j => land[j] && !pathAt(j) && !mkCells.has(j) && OPEN.has(tid(j))));
-      if (j >= 0) { setT(j, 'grave'); graves++; }
+      if (j >= 0) { setT(j, 'grave'); graves++; note(j, 'grave', `Graveyard of ${nm(c)}, an old ${KIND[kind]}.`); }
     }
-    for (const r of placed.ruins) if (R() < 0.5) { const j = anyOf(ring(r, 1, 2).filter(j => land[j] && !pathAt(j) && !mkCells.has(j) && OPEN.has(tid(j)))); if (j >= 0) setT(j, 'grave'); }
+    for (const r of placed.ruins) if (R() < 0.5) { const j = anyOf(ring(r, 1, 2).filter(j => land[j] && !pathAt(j) && !mkCells.has(j) && OPEN.has(tid(j)))); if (j >= 0) { setT(j, 'grave'); note(j, 'grave', 'Old graves beside the ruins.'); } }
     let temples = 0;
-    for (const nt of civ.nations) if (nt.alive && ageOf(nt) >= 15 && temples < 2) { if (addMk('temple', beside(nt.core, 1, 2)) >= 0) temples++; }
-    if (!temples) { const city = sites.find(([, k]) => k === 'city'); if (city) addMk('temple', beside(city[0], 1, 2)); }
+    for (const nt of civ.nations) if (nt.alive && ageOf(nt) >= 15 && temples < 2) { if (addMk('temple', beside(nt.core, 1, 2), `Temple of ${nt.name}, raised in a capital that has stood ${Math.round(ageOf(nt) * 50).toLocaleString()} years.`) >= 0) temples++; }
+    if (!temples) { const city = sites.find(([, k]) => k === 'city'); if (city) addMk('temple', beside(city[0], 1, 2), `Temple of ${nm(city[0])}, the greatest city.`); }
     let shrines = 0;
-    for (const k of m.markers.filter(k => k.id === 'spring')) if (shrines < 2 && R() < 0.6) { if (addMk('shrine', beside(k.y * cols + k.x, 2, 2)) >= 0) shrines++; }
+    for (const k of m.markers.filter(k => k.id === 'spring')) if (shrines < 2 && R() < 0.6) { if (addMk('shrine', beside(k.y * cols + k.x, 2, 2), 'Shrine at a spring, where a river rises.') >= 0) shrines++; }
   }
 
   // forts: banners over capitals, watchtowers where two living nations meet, keeps where a road
   // leaves a realm, gates where a road squeezes through a mountain pass
   if (o.forts && o.settle) {
     const alive = civ.nations.filter(nt => nt.alive);
-    alive.slice(0, 3).forEach(nt => addMk('flag', beside(nt.core, 1, 2)));
+    alive.slice(0, 3).forEach(nt => addMk('flag', beside(nt.core, 1, 2), `Banner of ${realm(nt.id)}, flying over its capital ${nt.name}.`));
     const pairs = new Map();
     for (const i of landCells) {
       const a = civ.owner[i]; if (!liveNat(a)) continue; const [x, y] = xy(i);
       for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const b = civ.owner[Y * cols + X]; if (liveNat(b) && a < b) { const key = a + ',' + b; if (!pairs.has(key)) pairs.set(key, []); pairs.get(key).push(i); } }
     }
-    for (const cells of [...pairs.values()].sort((p, q) => q.length - p.length).slice(0, 4)) {
-      const onRoad = cells.filter(j => m.paths.road[j]), at = onRoad.length ? onRoad[0] : cells[cells.length >> 1];
-      const j = clearCell(at) ? at : beside(at, 1, 2); if (addMk('tower', j) >= 0) placed.towers.push(j);
+    for (const [key, cells] of [...pairs.entries()].sort((p, q) => q[1].length - p[1].length).slice(0, 4)) {
+      const onRoad = cells.filter(j => m.paths.road[j]), at = onRoad.length ? onRoad[0] : cells[cells.length >> 1], [ka, kb] = key.split(',').map(Number);
+      const j = clearCell(at) ? at : beside(at, 1, 2); if (addMk('tower', j, `Watchtower on the border between ${realm(ka)} and ${realm(kb)}` + (onRoad.length ? ', where a road crosses it.' : '.')) >= 0) placed.towers.push(j);
     }
     const exits = landCells.filter(i => m.paths.road[i] && liveNat(civ.owner[i]) && ring(i, 1, 1).some(j => land[j] && civ.owner[j] < 0 && (m.paths.road[j] || m.paths.trail[j])));
-    for (const e of spaced(exits, 8, 2)) addMk('keep', beside(e, 1, 1));
+    for (const e of spaced(exits, 8, 2)) addMk('keep', beside(e, 1, 1), `Fortress guarding the road out of ${realm(civ.owner[e])}.`);
     const NS = 5, EW = 10;                                              // N|S and E|W (W is the world here)
     const passes = landCells.filter(i => {
       const r = m.paths.road[i] & 15; if (!r || H[i] < cs.hillLine) return false; const [x, y] = xy(i);
       const side = r === NS ? [[1, 0], [-1, 0]] : r === EW ? [[0, 1], [0, -1]] : null; if (!side) return false;
       return side.every(([dx, dy]) => { const X = x + dx, Y = y + dy; return X >= 0 && Y >= 0 && X < cols && Y < rows && H[Y * cols + X] > H[i] + 60; });
     });
-    for (const g of spaced(passes, 8, 2, j => H[j])) if (!nearMk(g)) { m.markers.push({ id: 'gate', x: g % cols, y: (g / cols) | 0, t: 0 }); mkCells.add(g); }
+    for (const g of spaced(passes, 8, 2, j => H[j])) if (!nearMk(g)) { m.markers.push({ id: 'gate', x: g % cols, y: (g / cols) | 0, t: 0 }); mkCells.add(g); note(g, 'gate', 'Gate across a mountain pass, where the road squeezes between higher ground on both sides.'); }
   }
 
   // outposts: a lighthouse on the headland nearest the harbour, wells in dry towns, caves in cliffs,
@@ -2841,36 +2889,36 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     const heads = landCells.filter(j => W.distWater[j] === 1 && clearCell(j) && ring(j, 1, 1.5).filter(SEA).length >= 5);
     const ref = harbour >= 0 ? harbour : (o.settle && sites.length ? sites[0][0] : -1);
     const nearRef = ref >= 0 ? heads.filter(j => dist2(j, ref) <= 12) : heads;
-    if ((ref < 0 ? 0.6 : 1) > R()) addMk('light', anyOf(nearRef.length ? nearRef : heads));
+    if ((ref < 0 ? 0.6 : 1) > R()) addMk('light', anyOf(nearRef.length ? nearRef : heads), harbour >= 0 && nearRef.length ? 'Lighthouse on the headland nearest the harbour, guiding ships in.' : 'Lighthouse on a headland reaching out into the sea.');
     if (o.settle) {
       let wells = 0;
-      for (const [c] of sites) if (wells < 3 && (civ.W[c] < 0.4 || isBiome(c, 'desert', 'savanna', 'shrubland', 'badlands', 'coldDesert'))) { if (addMk('well', beside(c, 1, 2)) >= 0) wells++; }
+      for (const [c] of sites) if (wells < 3 && (civ.W[c] < 0.4 || isBiome(c, 'desert', 'savanna', 'shrubland', 'badlands', 'coldDesert'))) { if (addMk('well', beside(c, 1, 2), `Well of ${nm(c)}, a town on dry land.`) >= 0) wells++; }
       let fires = 0;
-      for (const [c] of sites) if (fires < 2 && tid(c) === 'tents') { if (addMk('fire', beside(c, 1, 1)) >= 0) fires++; }
+      for (const [c] of sites) if (fires < 2 && tid(c) === 'tents') { if (addMk('fire', beside(c, 1, 1), `Campfire of the herders at ${nm(c)}.`) >= 0) fires++; }
     }
     const cliffs = landCells.filter(j => clearCell(j) && (isBiome(j, 'hills', 'badlands') || (H[j] > cs.hillLine && H[j] < cs.alpineLine)) && !nearSite(j, 3) && ring(j, 1, 1).some(q => H[q] - H[j] >= 120));
-    for (const c of spaced(cliffs, 10, 2)) if (addMk('cave', c) >= 0) placed.caves.push(c);
+    for (const c of spaced(cliffs, 10, 2)) if (addMk('cave', c, 'Cave in a cliff: the ground beside it rises sharply, 120 m or more.') >= 0) placed.caves.push(c);
     const steppe = landCells.filter(j => clearCell(j) && isBiome(j, 'savanna', 'shrubland', 'grassland', 'tundra', 'coldDesert') && !nearSite(j, 6));
-    if (steppe.length && R() < 0.7) { const t = addMk('tent', anyOf(steppe)); if (t >= 0) addMk('fire', beside(t, 2, 2)); }
+    if (steppe.length && R() < 0.7) { const t = addMk('tent', anyOf(steppe), 'Nomad camp out on the open steppe, far from any town.'); if (t >= 0) addMk('fire', beside(t, 2, 2), 'Campfire of the nomad camp.'); }
     if (o.settle) {
       const farmstead = landCells.filter(j => clearCell(j) && civ.H[j] >= 0.25 && !nearSite(j, 4) && ring(j, 1, 2).some(q => m.paths.road[q] || m.paths.trail[q]));
-      for (const h of spaced(farmstead, 8, 2)) addMk('house', h);
+      for (const h of spaced(farmstead, 8, 2)) addMk('house', h, 'Lone farmstead on good land by the road, away from the towns.');
     }
     const cross = landCells.filter(j => { const r = m.paths.road[j] & 15; return r && (r & 1) + (r >> 1 & 1) + (r >> 2 & 1) + (r >> 3 & 1) >= 3 && !nearSite(j, 3); });
-    for (const x of spaced(cross, 8, 2)) addMk('sign', beside(x, 1, 1));
+    for (const x of spaced(cross, 8, 2)) addMk('sign', beside(x, 1, 1), 'Signpost at a crossroads out in the country.');
   }
 
   // points of interest, with dotted trails out to some of them
   if (o.poi) {
     const pois = [];
     const forest = () => pick(i => (m.terr[i] === TERRAIN_BY.pines.idx || m.terr[i] === TERRAIN_BY.trees.idx) && !m.paths.road[i] && !m.paths.trail[i]);
-    for (let k = 0; k < 2; k++) { const i = forest(); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'skull', x, y, t: 0 }); pois.push(i); } }
-    let i = pick(i => land[i] && H[i] > cs.alpineLine && H[i] < cs.peakLine); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'star', x, y, t: 0 }); pois.unshift(i); }
-    i = pick(i => land[i] && W.distWater[i] === 1 && H[i] < 80 && !m.paths.road[i]); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'x', x, y, t: 0 }); }
+    for (let k = 0; k < 2; k++) { const i = forest(); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'skull', x, y, t: 0 }); pois.push(i); note(i, 'skull', 'Something deadly lurks in this forest.'); } }
+    let i = pick(i => land[i] && H[i] > cs.alpineLine && H[i] < cs.peakLine); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'star', x, y, t: 0 }); pois.unshift(i); note(i, 'star', 'A landmark high in the mountains, above the tree line.'); }
+    i = pick(i => land[i] && W.distWater[i] === 1 && H[i] < 80 && !m.paths.road[i]); if (i >= 0) { const [x, y] = xy(i); m.markers.push({ id: 'x', x, y, t: 0 }); note(i, 'x', 'Buried treasure on a quiet stretch of low coast.'); }
     const free = i => land[i] && !m.paths.road[i] && !m.paths.trail[i] && !m.paths.tunnel[i] && !m.paths.river[i];
     // mine: in hills or badlands, gets a trail to the nearest village
     i = pick(i => free(i) && (isBiome(i, 'hills', 'badlands') || (H[i] > cs.hillLine && H[i] < cs.alpineLine)));
-    if (i >= 0 && R() < 0.85) { const [x, y] = xy(i); m.markers.push({ id: 'mine', x, y, t: 0 }); pois.splice(1, 0, i); }
+    if (i >= 0 && R() < 0.85) { const [x, y] = xy(i); m.markers.push({ id: 'mine', x, y, t: 0 }); pois.splice(1, 0, i); note(i, 'mine', 'Mine dug into hill country, where the rock is close to the surface.'); }
     // dragon: roosts beside the highest summit (or the volcano)
     let top = -1; for (const j of landCells) if (top < 0 || H[j] > H[top]) top = j;
     if (top >= 0 && H[top] > cs.alpineLine && R() < 0.7) {
@@ -2879,19 +2927,20 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         const X = tx + dx, Y = ty + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows || Math.abs(dx) + Math.abs(dy) < 2) continue;
         const j = Y * cols + X; if (free(j) && H[j] > cs.alpineLine) near.push(j);
       }
-      if (near.length) { const [x, y] = xy(near[(R() * near.length) | 0]); m.markers.push({ id: 'dragon', x, y, t: 0 }); }
+      if (near.length) { const d = near[(R() * near.length) | 0], [x, y] = xy(d); m.markers.push({ id: 'dragon', x, y, t: 0 }); note(d, 'dragon', `Dragon roost beside the highest summit (${Math.round(W.heightM[top]).toLocaleString()} m).`); }
     }
     // inn: halfway along the longest road
     if (longest.length >= 14) {
       const mid = longest[longest.length >> 1], [mx, my] = xy(mid);
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const X = mx + dx, Y = my + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
-        const j = Y * cols + X; if (free(j) && !rock(j)) { m.markers.push({ id: 'inn', x: X, y: Y, t: 0 }); break; }
+        const j = Y * cols + X; if (free(j) && !rock(j)) { m.markers.push({ id: 'inn', x: X, y: Y, t: 0 }); note(j, 'inn', `Inn halfway along the longest road, between ${nm(longest[0])} and ${nm(longest[longest.length - 1])}.`); break; }
       }
     }
     if (o.roads && vill.length) pois.slice(0, 3).forEach(pi => {
       const v = vill.reduce((a, b) => dist2(pi, b) < dist2(pi, a) ? b : a);
-      lay(route(v, pi, 'trail'), 'trail');
+      const mk = m.markers.find(k => k.y * cols + k.x === pi), mn = mk && MARKER_BY[mk.id] ? MARKER_BY[mk.id].name.toLowerCase() : 'landmark';
+      lay(route(v, pi, 'trail'), 'trail', `Trail from ${nm(v)} out to the ${mn}.`);
     });
   }
   // treasure and mysteries: a chest in a cave, a gem in the high rock near the mine, a sword on an
@@ -2899,29 +2948,31 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (o.treasure) {
     m.markers.forEach(k => mkCells.add(k.y * cols + k.x));            // the landmarks placed since
     const far = (j, r) => !(o.settle && nearSite(j, r));
-    if (placed.caves.length && R() < 0.75) addMk('chest', beside(placed.caves[0], 1, 2));
-    else if (placed.ruins.length) addMk('chest', beside(placed.ruins[0], 1, 2));
+    if (placed.caves.length && R() < 0.75) addMk('chest', beside(placed.caves[0], 1, 2), 'Treasure chest hidden by a cave.');
+    else if (placed.ruins.length) addMk('chest', beside(placed.ruins[0], 1, 2), 'Treasure chest left in the ruins.');
     const mine = m.markers.find(k => k.id === 'mine'), high = landCells.filter(j => clearCell(j) && H[j] > cs.hillLine * 1.2 && H[j] < cs.peakLine);
     const nearMine = mine ? high.filter(j => dist2(j, mine.y * cols + mine.x) <= 6) : [];
-    if (R() < 0.8) addMk('gem', anyOf(nearMine.length ? nearMine : high));
+    if (R() < 0.8) addMk('gem', anyOf(nearMine.length ? nearMine : high), nearMine.length ? 'Crystals in the high rock near the mine.' : 'Crystals in the high rock.');
     // old battlefield: by a contested border's watchtower, else at ruins, else on open ground at a realm's edge
     const battle = placed.towers.length ? placed.towers : placed.ruins;
     const edgeLand = landCells.filter(j => clearCell(j) && liveNat(civ.owner[j]) && ring(j, 1, 1).some(q => land[q] && civ.owner[q] !== civ.owner[j]) && far(j, 4));
-    if (R() < 0.8) addMk('sword', battle.length ? beside(battle[(R() * battle.length) | 0], 2, 3) : anyOf(edgeLand));
+    if (R() < 0.8) addMk('sword', battle.length ? beside(battle[(R() * battle.length) | 0], 2, 3) : anyOf(edgeLand), placed.towers.length ? 'Old battlefield by a contested border.' : placed.ruins.length ? 'Old battlefield near the ruins.' : 'Old battlefield at the edge of a realm.');
     const comp = new Int32Array(n).fill(-1), csz = [];
     for (const s0 of landCells) if (comp[s0] < 0) { const q = [s0], id = csz.length; comp[s0] = id; let k = 0; while (q.length) { const c = q.pop(); k++; for (const j of ring(c, 1, 1)) if (land[j] && comp[j] < 0 && Math.abs(j % cols - c % cols) + Math.abs(((j / cols) | 0) - ((c / cols) | 0)) === 1) { comp[j] = id; q.push(j); } } csz.push(k); }
     const islet = landCells.filter(j => csz[comp[j]] >= 2 && csz[comp[j]] <= 30 && clearCell(j));
     const wilds = landCells.filter(j => clearCell(j) && far(j, 8) && (isBiome(j, 'tempRain', 'taiga', 'tropRain', 'wetland') || m.terr[j] === TERRAIN_BY.pines.idx));
-    if (R() < 0.7) addMk('key', anyOf(islet.length ? islet : wilds));
+    if (R() < 0.7) addMk('key', anyOf(islet.length ? islet : wilds), islet.length ? 'A key left on a lonely islet.' : 'A key lost deep in the wilds.');
     const beach = landCells.filter(j => W.distWater[j] === 1 && clearCell(j) && far(j, 8) && H[j] < 100);
-    if (R() < 0.6) addMk('coin', anyOf(beach));
+    if (R() < 0.6) addMk('coin', anyOf(beach), 'Coins washed up on a far beach.');
     const mystic = placed.ruins.length && R() < 0.5 ? ring(placed.ruins[placed.ruins.length - 1], 1, 3).filter(clearCell) : wilds;
-    if (R() < 0.55) addMk('portal', anyOf(mystic));
+    if (R() < 0.55) addMk('portal', anyOf(mystic), mystic === wilds ? 'A portal deep in the wilds.' : 'A portal among the ruins.');
   }
 
   if (o.compass) m.markers.push({ id: 'compass', x: 1, y: 1, t: 0 });
   const keep = o.keepTitle && oldTitle.trim() ? oldTitle : null;
   if (o.title) m.labels.push({ x: 8, y: (rows - 4) * C, text: keep || mapName(R), s: 1, box: true, t: 0, title: true });
+  // what the generator made, so the Query tool can tell hand edits apart
+  W.made = { terr: m.terr.slice(), ground: m.ground.slice(), paths: Object.fromEntries(PATHS.map(p => [p.id, m.paths[p.id].map(v => v & 15)])), markers: m.markers.map(k => k.y * cols + k.x + ':' + k.id) };
 }
 // random map names: two short lines, like the reference maps (UNCHARTED / ISLE)
 const NAME_A = ['UNCHARTED', 'BLASTED', 'LONELY', 'GLOOM', 'SALT', 'IRON', 'MISTY', 'RAVEN', 'THORN', 'GLASS', 'ASHEN', 'SUNKEN', 'HOWLING', 'AMBER', 'FROST', 'BITTER', 'SILENT', 'EMBER'];
@@ -2946,6 +2997,150 @@ function setTitle(text, undoable) {
   else map.labels.push({ x: 8, y: (map.rows - 4) * C, text, s: 1, box: true, t: 0, title: true });
   needRender = true; autosave();
 }
+/* ---------------- query: a tile's history ---------------- */
+// place names: syllables picked by a hash of the seed and cell, never from the generator's random
+// stream, so a seed always gives the same map and the same names
+const NAME_SYL = [['Ash', 'Bel', 'Cor', 'Dun', 'El', 'Fen', 'Gal', 'Har', 'Ist', 'Kel', 'Lor', 'Mar', 'Nor', 'Os', 'Pell', 'Quen', 'Ros', 'Sel', 'Tor', 'Ul', 'Var', 'Wyn', 'Yr', 'Zan', 'Bram', 'Cald', 'Dor', 'Ev', 'Thal', 'Mir'],
+  ['a', 'e', 'i', 'o', 'an', 'en', 'ar', 'or', 'il', 'un', '', '', ''],
+  ['ford', 'holm', 'mere', 'wick', 'by', 'dale', 'gard', 'stead', 'ton', 'moor', 'reach', 'vale', 'haven', 'crest', 'fall', 'well', 'march', 'burg', 'wyn', 'shaw']];
+function histName(key) {
+  let h = 2166136261; for (const ch of String(key)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  const r = () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return (h >>> 0) / 4294967296; };
+  return NAME_SYL.map(a => a[(r() * a.length) | 0]).join('');
+}
+function histAgo(y) {
+  y = Math.max(0, Math.round(y));
+  if (y < 25) return 'in recent years';
+  if (y >= 10000) return 'about ' + Math.round(y / 1000).toLocaleString() + ',000 years ago';
+  if (y >= 1000) return 'about ' + (Math.round(y / 100) * 100).toLocaleString() + ' years ago';
+  return 'about ' + Math.max(50, Math.round(y / 50) * 50) + ' years ago';
+}
+// years since people first reached cell i: migration steps are 500 years, farming ticks 50
+function arriveAgo(c, i) { const a = c.arrive ? c.arrive[i] : -1; if (a < 0) return null; return a < c.mig ? (c.mig - a) * 500 + c.ages * 50 : (c.ages - (a - c.mig)) * 50; }
+// years since the foragers' migration front first reached cell i, even if few ever stayed
+function reachAgo(c, i) { if (!(c.A[i] <= c.aMax)) return null; const t = Math.max(0, Math.ceil(c.A[i] * c.mig * 0.8 / c.aMax) - 1); return t < c.mig ? (c.mig - t) * 500 + c.ages * 50 : null; }
+const QWHY = {
+  dither: 'Shoreline dither: the edge where land meets water.', sparse: 'Shallows: sea within a cell or two of land.', hatch: 'Tidal flats.', blocks: 'Paved ground.',
+  crops: 'Fields: fertile, watered land near a town, gentle enough to plough.', fences: 'Hedges and fences round fields.', village: 'Houses of a settlement.', city: 'The crowded heart of a city.',
+  tents: "Herders' camp on land too poor to farm.", grave: 'Graveyard.', ruins: 'Ruins.', lava: 'Lava running down from the volcano.', volcano: 'A volcano.', lake: 'A lake, filling a hollow in the land.',
+  salt: 'Salt flat: a lake that dried out in a hot, dry basin, leaving its salt behind.', water: 'Waves on the open sea.', deep: 'Deep sea.', snow: 'Snow lying on cold high ground.', ice: 'Ice on frozen land.',
+  river: 'River.', wriver: 'Wide river: a big river after its tributaries join.', canal: 'Canal.', aqueduct: 'Aqueduct.', road: 'Road.', trail: 'Trail.', rail: 'Railway.', wall: 'Wall.', border: 'Border between realms.',
+  tunnel: 'Tunnel: the road bores through the highest rock rather than go the long way round.', sea: 'Shipping lane.', spring: 'Spring: where a river rises.', compass: 'Compass rose.',
+  castle: 'Capital of a realm.', ring: 'A town.', anchor: 'Harbour.'
+};
+function closeQuery() { queryCell = null; const el = $('#queryCard'); if (el) el.hidden = true; needPresent = true; }
+function queryAt(x, y) {
+  if (map.gen && !worldReady()) rebuildWorld();
+  queryCell = { x, y }; const el = $('#queryCard');
+  el.innerHTML = queryHtml(x, y); el.hidden = false; el.scrollTop = 0;
+  el.querySelector('.qx').onclick = closeQuery;
+  needPresent = true;
+}
+function queryHtml(x, y) {
+  const cols = map.cols, i = y * cols + x, ready = worldReady(), W = lastWorld, c = ready ? W.civ : null;
+  const esc = v => String(v).replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]);
+  const ppl = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + 'k' : String(Math.round(v));
+  const out = [`<div class="qh"><b>TILE ${x}, ${y}</b><button class="qx" title="Close (Esc)">×</button></div>`];
+  const sec = (h, lines) => { lines = lines.filter(Boolean); if (lines.length) out.push(`<h4>${h}</h4>` + lines.map(l => `<p>${l}</p>`).join('')); };
+  const nat = k => c && k >= 0 && c.nations[k] ? c.nations[k] : null;
+  const realm = k => nat(k) ? 'the realm of ' + esc(nat(k).name || 'nation ' + (k + 1)) : 'no realm';
+  // the land
+  if (ready) {
+    const L = [];
+    if (!W.land[i]) L.push(`Open sea, ${Math.round(-W.heightM[i])} m deep, ${W.temp[i].toFixed(0)} °C at the surface.`);
+    else if (W.lake[i]) L.push(`${W.lake[i] === 1 ? 'A lake' : 'A salt flat'}, ${Math.round(W.fillM[i] - W.heightM[i])} m deep, its surface ${Math.round(W.fillM[i])} m above the sea.`);
+    else {
+      const m = W.moist[i], wet = m < 0.2 ? 'very dry' : m < 0.4 ? 'dry' : m < 0.6 ? 'moderately wet' : m < 0.8 ? 'wet' : 'very wet';
+      L.push(`${esc(WorldGen.BIOMES[W.biome[i]].name)}, ${Math.round(W.heightM[i]).toLocaleString()} m above the sea. Averages ${W.temp[i].toFixed(0)} °C and is ${wet}, at latitude ${W.latOf(y).toFixed(0)}°.`);
+      if (map.paths.river[i] || map.paths.wriver[i]) {
+        if (!upCache || upCache.W !== W) {                                 // cells draining through each cell
+          const n = W.land.length, up = new Float64Array(n).fill(1), ord = [...Array(n).keys()].filter(j => W.land[j]).sort((a, b) => W.heightM[b] - W.heightM[a]);
+          for (const j of ord) { const d = W.drain[j]; if (d >= 0) up[d] += up[j]; }
+          upCache = { W, up };
+        }
+        L.push(`The river here drains about ${Math.round(upCache.up[i]).toLocaleString()} cells of land upstream.`);
+      }
+    }
+    sec('Land', L);
+  }
+  // people and rulers
+  if (c && W.land[i] && !W.lake[i]) {
+    const L = [], hb = c.H[i];
+    L.push(`${hb < 0.1 ? 'Barely habitable' : hb < 0.25 ? 'Poor' : hb < 0.5 ? 'Fair' : 'Good'} land for people (habitability ${hb.toFixed(2)}).`);
+    const ar = arriveAgo(c, i);
+    const rc = ar == null ? reachAgo(c, i) : null;
+    if (ar == null) L.push(rc != null ? `Foragers first passed through ${histAgo(rc)}, but few ever stayed.` : 'People never settled here.');
+    else L.push(`First settled ${histAgo(ar)}, ${c.arrive[i] < c.mig ? 'by foragers spreading out from the first landing' : 'after farming began'}.`);
+    if (c.Ppk[i] > 0.5 && c.PpkT[i] >= 0) L.push(c.PpkT[i] >= c.ages - 1 ? `About ${ppl(c.P[i])} people live here today, the most it has ever held.` : `Peaked at about ${ppl(c.Ppk[i])} people ${histAgo((c.ages - c.PpkT[i]) * 50)}; ${c.P[i] > 0.5 ? 'about ' + ppl(c.P[i]) + ' live here today' : 'nobody lives here today'}.`);
+    const sl = c.siteList || [];
+    let near = null, nd = Infinity; for (const st of sl) { const d = Math.hypot(st.i % cols - x, ((st.i / cols) | 0) - y); if (d < nd) { nd = d; near = st; } }
+    if (near) {
+      const settled = ['village', 'city', 'tents'].includes(map.terr[i] ? TERRAIN[map.terr[i] - 1].id : '');
+      const isCap = c.nations.some(nt => nt.alive && nt.core === near.i), what = (isCap ? 'capital ' : '') + near.kind;
+      if (nd < 0.5) L.push(`The heart of the ${what} of ${esc(near.name)}.`);
+      else if (settled && nd <= 3) L.push(`Part of the ${what} of ${esc(near.name)}.`);
+      else if (nd <= 8) L.push(`${Math.round(nd)} cell${Math.round(nd) === 1 ? '' : 's'} from the ${what} of ${esc(near.name)}.`);
+    }
+    sec('People', L);
+    const R2 = [], ev = c.rule[i] || [];
+    const shown = ev.slice(-8);
+    if (ev.length > shown.length) R2.push(`<i>${ev.length - shown.length} earlier changes of ruler…</i>`);
+    for (const [t, to, from] of shown) {
+      const when = histAgo((c.ages - t) * 50), a = nat(to), b = nat(from);
+      let s;
+      if (a && !b) s = a.born === t ? (a.core === i ? `${realm(to)} was founded here, with this as its capital.` : `became part of ${realm(to)} as it was founded.`) : `taken into ${realm(to)}.`;
+      else if (a && b) s = `taken by ${realm(to)} from ${realm(from)}.`;
+      else if (b) s = b.fell === t ? `left unruled when ${realm(from)} fell${nat(b.cause) ? ' to ' + realm(b.cause) : ''}.` : `${realm(from)} lost its hold here.`;
+      if (s) R2.push(`<i>${when[0].toUpperCase() + when.slice(1)}:</i> ${s}`);
+    }
+    const now = nat(c.owner[i]);
+    if (now) R2.push(`Today ${realm(c.owner[i])} rules it. It rose ${histAgo((c.ages - now.born) * 50)} and was largest ${histAgo((c.ages - (now.peakT || 0)) * 50)}, at ${now.peak} cells.`);
+    else if (!ev.length) R2.push('No realm has ever ruled it.');
+    else R2.push('No realm rules it today.');
+    sec('Rulers', R2);
+  }
+  // what's here, and why
+  const why = ready && W.why ? W.why : null;
+  const reason = (cell, id) => { const r = why && why.get(cell); return r && r[id] ? r[id].map(esc).join(' ') : null; };
+  const H = [];
+  const add = (name, txt) => H.push(`<span class="it">${esc(name)}</span>${txt ? ' · ' + txt : ''}`);
+  const g = GROUND_BY_VAL[map.ground[i]];
+  if (g && g.id !== 'land') add(g.name, reason(i, g.id) || esc(QWHY[g.id] || ''));
+  if (map.terr[i]) {
+    const t = TERRAIN[map.terr[i] - 1], r = reason(i, t.id);
+    add(t.name, r || esc(QWHY[t.id] || (ready && W.land[i] ? `natural cover for ${WorldGen.BIOMES[W.biome[i]].name.toLowerCase()}.` : '')));
+  }
+  const water = (map.paths.wriver[i] || map.paths.river[i] || map.paths.canal[i]) & 15;
+  for (const p of PATHS) {
+    const v = map.paths[p.id][i] & 15; if (!v) continue;
+    let r = reason(i, p.id);
+    if (p.id === 'border' && c) { const ks = new Set([c.owner[i]]); for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < cols && Y < map.rows) ks.add(c.owner[Y * cols + X]); } const names = [...ks].filter(k => nat(k)).map(realm); if (names.length > 1) r = 'Border between ' + names.join(' and ') + '.'; }
+    if (!r && (p.id === 'river' || p.id === 'wriver') && ready && W.land[i]) r = p.id === 'wriver' ? esc(QWHY.wriver) : 'River, carrying rain downhill to the sea.';
+    add(p.name, r || esc(QWHY[p.id] || ''));
+    if (['road', 'trail', 'rail'].includes(p.id) && (v === 5 || v === 10) && water === 15 - v) add('Bridge', `the ${p.name.toLowerCase()} crosses the ${map.paths.canal[i] ? 'canal' : 'river'} straight on here.`);
+  }
+  for (const k of objectsAt(x, y).ms) {
+    const mk = MARKER_BY[k.id]; if (!mk) continue;
+    const r = reason(k.y * cols + k.x, k.id);
+    add(mk.name, r || (NOTE_IDS.has(k.id) ? 'a note of your own.' : esc(QWHY[k.id] || '')));
+  }
+  if (!H.length) H.push(ready && W.land[i] ? 'Nothing but open ground.' : 'Nothing but open water.');
+  sec('Here', H);
+  // hand edits since generating
+  if (ready && W.made && W.made.terr.length === map.terr.length) {
+    const E = [], M = W.made;
+    const tn = v => v ? TERRAIN[v - 1].name : 'nothing';
+    if (M.terr[i] !== map.terr[i]) E.push(`Terrain changed by hand: the generator made ${esc(tn(M.terr[i]))}, now ${esc(tn(map.terr[i]))}.`);
+    if (M.ground[i] !== map.ground[i]) E.push(`Ground changed by hand: was ${esc((GROUND_BY_VAL[M.ground[i]] || { name: 'sea' }).name)}, now ${esc((GROUND_BY_VAL[map.ground[i]] || { name: 'sea' }).name)}.`);
+    for (const p of PATHS) { const a = M.paths[p.id] ? M.paths[p.id][i] : 0, b = map.paths[p.id][i] & 15; if (!a && b) E.push(`${esc(p.name)} drawn by hand.`); else if (a && !b) E.push(`${esc(p.name)} erased by hand.`); else if (a !== b) E.push(`${esc(p.name)} reshaped by hand.`); }
+    const was = M.markers.filter(s2 => +s2.split(':')[0] === i).map(s2 => s2.split(':')[1]), now = map.markers.filter(k => k.y * cols + k.x === i).map(k => k.id);
+    for (const id of now) if (!was.includes(id)) E.push(`${esc(MARKER_BY[id] ? MARKER_BY[id].name : id)} placed by hand.`);
+    for (const id of was) if (!now.includes(id)) E.push(`${esc(MARKER_BY[id] ? MARKER_BY[id].name : id)} removed or moved by hand.`);
+    sec('Your edits', E);
+  }
+  if (!ready) out.push(`<p><i>${map.gen ? "This map's world couldn't be rebuilt" : "This map wasn't made by the generator, or its seed can't be found"}, so it has no history. Generate a map to read tile histories.</i></p>`);
+  return out.join('');
+}
 function civReport() {
   const el = $('#civReport'), c = lastWorld && lastWorld.civ; if (!el) return;
   if (!c) { el.textContent = ''; return; }
@@ -2958,7 +3153,7 @@ function civReport() {
 }
 function regenerate(keepSeed) {
   const was = map.cols + 'x' + map.rows;
-  pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); civReport();
+  pushUndo(); generate(genOpts, keepSeed); afterLoad(); syncClimateUI(); civReport(); closeQuery();
   if (map.cols + 'x' + map.rows !== was) fitZoom();                  // a new size: fit it to the window
 }
 // map size for the generator (the dropdown's Map size row); starts at the current map's size
