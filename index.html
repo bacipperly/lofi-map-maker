@@ -229,7 +229,7 @@ HAUNT</textarea>
   <h2>Terrain</h2><div class="grid" id="g-terrain"></div>
   <h2>Settlements</h2><div class="grid" id="g-settle"></div>
   <h2>Roads &amp; Rivers</h2><div class="grid" id="g-path"></div>
-  <p class="hint">Drag to draw — segments auto-connect. Crossing a river with a road makes a bridge.</p>
+  <p class="hint">Drag to draw — segments auto-connect. A road, trail or railway crossing a river or canal straight on gets a bridge.</p>
   <h2>Markers</h2><div class="grid" id="g-marker"></div>
 
   </div>
@@ -1449,6 +1449,21 @@ function pathImg(p, mask, col, back, taper = 0) {
   }
   pcache.set(key, cv); return cv;
 }
+// bridge: where a road, trail or railway crosses a river (or canal) straight on, a deck spans the
+// water with a parapet on each side. across = the road runs N-S (true) or E-W; wr = water width in px
+function bridgeImg(p, ns, wr, col, back) {
+  const key = 'bridge|' + p.id + '|' + ns + '|' + wr + '|' + col + '|' + back;
+  let cv = pcache.get(key); if (cv) return cv;
+  cv = mkCanvas(C, C); const x = cv.getContext('2d');
+  const w = p.w, o = 4 - Math.ceil(w / 2), c0 = Math.max(0, o - 2), c1 = Math.min(7, o + w + 1);   // across the road
+  const ow = 4 - wr / 2, r0 = Math.max(0, ow - 2), r1 = Math.min(7, ow + wr + 1);                // along the road, over the water
+  const px = (a, b, c) => { x.fillStyle = c; if (ns) x.fillRect(a, b, 1, 1); else x.fillRect(b, a, 1, 1); };
+  for (let b = r0 + 1; b < r1; b++) for (let a = c0; a <= c1; a++) px(a, b, back);                 // the deck hides the water
+  for (let b = r0 + 1; b < r1; b++) for (let a = o; a < o + w; a++) if (p.keep(a - o, b)) px(a, b, col);
+  for (let b = r0 + 1; b < r1; b++) { px(c0, b, col); px(c1, b, col); }                            // parapets along the deck
+  for (const b of [r0, r1]) { px(c0 > 0 ? c0 - 1 : c0, b, col); px(c1 < 7 ? c1 + 1 : c1, b, col); } // flared ends, the )( of map bridges
+  pcache.set(key, cv); return cv;
+}
 function markerSize(mk) { const g = markerGlyph(mk); return { fw: Math.ceil(g.w / C), fh: Math.ceil(g.h / C) }; }
 function markerPos(mk, cx, cy) {
   const { fw, fh } = markerSize(mk);
@@ -1495,6 +1510,17 @@ function render() {
       const solid = m.ground[i] === 1, x = i % cols, y = (i / cols) | 0;
       const taper = p.id === 'wriver' ? m.paths.river[i] & 15 & ~a[i] : 0;
       nx.drawImage(pathImg(p, a[i], colorFor(p.color, solid, 0), solid ? T.land : T.bg, taper), x * C, y * C);
+    }
+  }
+  // bridges: a road, trail or railway crossing a river or canal straight on (a turn or a run along
+  // the water is a ford, drawn as before)
+  for (const id of ['road', 'trail', 'rail']) {
+    const p = PATHS.find(q => q.id === id), a = m.paths[id];
+    for (let i = 0; i < a.length; i++) {
+      const r = a[i] & 15; if (r !== 5 && r !== 10) continue;
+      const wmask = (m.paths.wriver[i] || m.paths.river[i] || m.paths.canal[i]) & 15; if (wmask !== 15 - r) continue;
+      const wr = m.paths.wriver[i] || m.paths.canal[i] ? 4 : 2, x = i % cols, y = (i / cols) | 0, solid = m.ground[i] === 1;
+      nx.drawImage(bridgeImg(p, r === 5, wr, colorFor(p.color, solid, 0), solid ? T.land : T.bg), x * C, y * C);
     }
   }
   for (const mm of m.markers) {
@@ -2492,7 +2518,13 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       for (let nd = 0; nd < 4; nd++) {
         const X = x + D4[nd][0], Y = y + D4[nd][1]; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
         const j = Y * cols + X, cc = j === b ? 1 : cellCost(j, type); if (cc === Infinity) continue;
-        const nc = c + cc + (nd !== d && i !== a ? (m.paths.road[i] ? 0.5 : turn) : 0), ns = j * 4 + nd;
+        // water is crossed straight on, where a bridge can span it: entering a river or canal across a
+        // straight stretch is the normal cost; along it, at a bend or a confluence, or turning on it, is dear
+        const wet = q => m.paths.river[q] || m.paths.wriver[q] || m.paths.canal[q];
+        let ford = 0;
+        if (wet(j)) { const wm = wet(j) & 15, axis = nd === 0 || nd === 2 ? 10 : 5; if (wm !== axis || wet(i)) ford += 6; }
+        if (wet(i) && nd !== d) ford += 6;
+        const nc = c + cc + ford + (nd !== d && i !== a ? (m.paths.road[i] ? 0.5 : turn) : 0), ns = j * 4 + nd;
         if (nc < dist[ns]) { dist[ns] = nc; prev[ns] = st; push(nc, ns); }
       }
     }
