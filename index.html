@@ -127,6 +127,7 @@ summary button{padding:1px 6px;font-size:10px}
 #queryCard p{margin:0 0 3px}
 #queryCard p i{color:var(--dim);font-style:normal}
 #queryCard .it{color:#eee}
+#histBar[hidden]{display:none}
 #histBar{position:fixed;left:312px;right:12px;bottom:32px;display:flex;align-items:center;gap:10px;background:#111e;border:1px solid #3a3a3a;border-radius:5px;padding:8px 10px;z-index:20;box-shadow:0 6px 24px #000a}
 #histPlay{width:32px}
 #histTrack{position:relative;flex:1;min-width:200px;padding-top:9px}
@@ -757,6 +758,7 @@ HAUNT</textarea>
     if (layer === 'temperature') { const c = ramp(TEMP, w.temp[i]); return w.land[i] ? c : c.map(v => Math.round(v * 0.55)); }
     if (layer === 'moisture') return w.land[i] ? ramp(MOIST, w.moist[i]) : [16, 32, 44];
     if (layer.startsWith('civ')) return root.CivSim.color(w, layer, i);
+    if (layer === 'econ') return w.econ ? w.econ.color(i) : [0, 0, 0];
     if (layer === 'flow') {
       if (!w.land[i]) return [14, 22, 34];
       if (w.lake[i] === 1) return [70, 150, 230];
@@ -1661,6 +1663,7 @@ const VIEW_LAYERS = [
   ['civA', 'Arrival time', 'people', 'When people first reached each place: blue early, red late.'],
   ['civP', 'Population', 'people', 'Where people live at the end of the history. Brighter is denser.'],
   ['civN', 'Nations', 'people', 'Each colour is a nation. Grey is settled but unclaimed.'],
+  ['econ', 'Resources', 'people', 'What the land yields most: gold grain, teal fish, green timber, grey stone, rust ore, white salt, purple luxuries (wine, spices, furs, gems). Brighter is richer; dark lines bound each town\'s lands, and land outside them is dimmed.'],
 ];
 const VIEW_BY = Object.fromEntries(VIEW_LAYERS.map(v => [v[0], v]));
 const BLENDS = [['source-over', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'], ['overlay', 'Overlay']];
@@ -3125,6 +3128,79 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (o.compass) m.markers.push({ id: 'compass', x: 1, y: 1, t: 0 });
   const keep = o.keepTitle && oldTitle.trim() ? oldTitle : null;
   if (o.title) m.labels.push({ x: 8, y: (rows - 4) * C, text: keep || mapName(R), s: 1, box: true, t: 0, title: true });
+  // the economy (read-only: it changes nothing on the map). What every tile yields, which town's
+  // lands it belongs to, and what each town makes more of than it needs (exports) or lacks
+  // (imports), measured against the rest of the map. Deterministic: no random numbers.
+  W.econ = economy();
+  function economy() {
+    const G = ['grain', 'fish', 'timber', 'stone', 'ore', 'salt', 'lux'];
+    const pot = Object.fromEntries(G.map(g => [g, new Float32Array(n)])), luxKind = new Int8Array(n).fill(-1);
+    const LUX = ['wine', 'spices', 'furs', 'gems'];
+    const bio = i => BIO[W.biome[i]].id;
+    const mines = m.markers.filter(k => k.id === 'mine').map(k => k.y * cols + k.x), gems = m.markers.filter(k => k.id === 'gem').map(k => k.y * cols + k.x);
+    const near = (list, i, r) => list.some(j => dist2(i, j) <= r);
+    for (let i = 0; i < n; i++) {
+      if (!W.land[i] || LK[i] === 1) {                                   // water: fish near shore, at river mouths, in lakes
+        if (LK[i] === 1) pot.fish[i] = 0.4;
+        else if (W.distLand[i] <= 2) { let mouth = 0; for (const j of ring(i, 1, 1.5)) if (land[j] && (m.paths.wriver[j] || m.paths.river[j])) mouth = 1; pot.fish[i] = mouth ? 1 : W.distLand[i] === 1 ? 0.6 : 0.35; }
+        continue;
+      }
+      const b = bio(i), hill = H[i] > cs.hillLine;
+      pot.grain[i] = civ.H[i] * (hill ? 0.4 : 1) * (b === 'wetland' ? 0.5 : 1);
+      pot.timber[i] = { taiga: 0.8, tempForest: 1, tempRain: 1, tropSeason: 0.7, tropRain: 0.8, wetland: 0.2, shrubland: 0.15, savanna: 0.15 }[b] || 0;
+      pot.stone[i] = { hills: 0.8, badlands: 0.7, alpine: 0.6, coldDesert: 0.3, peaks: 0.2 }[b] || (hill ? 0.5 : 0);
+      pot.ore[i] = mines.includes(i) ? 1 : near(mines, i, 2.3) ? 0.6 : b === 'alpine' ? 0.25 : b === 'peaks' || b === 'badlands' ? 0.12 : 0;
+      pot.salt[i] = m.terr[i] === TERRAIN_BY.salt.idx ? 1 : W.distWater[i] === 1 && W.temp[i] > 18 && W.moist[i] < 0.35 ? 0.5 : b === 'badlands' ? 0.1 : 0;
+      const lux = [W.temp[i] > 11 && W.temp[i] < 23 && W.moist[i] > 0.2 && W.moist[i] < 0.6 && ['shrubland', 'hills', 'grassland'].includes(b) ? 0.5 : 0,
+        b === 'tropRain' ? 0.5 : b === 'tropSeason' ? 0.3 : 0, b === 'taiga' || b === 'tundra' ? 0.3 : 0, near(gems, i, 1.5) ? 1 : 0];
+      let lk = 0; for (let k = 1; k < 4; k++) if (lux[k] > lux[lk]) lk = k;
+      if (lux[lk] > 0) { pot.lux[i] = lux[lk]; luxKind[i] = lk; }
+    }
+    // each town's lands: the tiles nearest to it within its reach (bigger towns reach further)
+    const towns = sites.map(([c, kind], k) => ({ k, cell: c, kind, name: nm(c), reach: kind === 'city' ? 5 : kind === 'town' ? 4 : 3 }));
+    const owner = new Int16Array(n).fill(-1), best = new Float32Array(n).fill(Infinity);
+    for (const t of towns) for (const j of ring(t.cell, 0, t.reach)) { const d = dist2(j, t.cell) / t.reach; if (d < best[j]) { best[j] = d; owner[j] = t.k; } }
+    // what each town makes, worked by its people; what it needs, by its size and skills
+    let settled = []; for (let i = 0; i < n; i++) if (land[i] && civ.P[i] > 0) settled.push(civ.P[i]);
+    settled.sort((a, b) => a - b); const pRef = settled.length ? settled[settled.length >> 1] : 1;
+    const URB = { city: 1.6, town: 1.2, hamlet: 0.9 };
+    for (const t of towns) {
+      t.pop = 0; t.cells = 0; t.make = Object.fromEntries(G.map(g => [g, 0])); const lk = [0, 0, 0, 0];
+      for (let i = 0; i < n; i++) if (owner[i] === t.k) { t.cells++; if (land[i]) t.pop += civ.P[i]; for (const g of G) t.make[g] += pot[g][i]; if (luxKind[i] >= 0) lk[luxKind[i]] += pot.lux[i]; }
+      const work = Math.min(1, t.pop / Math.max(1, t.cells * pRef) + 0.25);
+      for (const g of G) t.make[g] *= work;
+      t.lux = LUX[lk.indexOf(Math.max(...lk))];
+      const o = civ.owner[t.cell], tech = o >= 0 && civ.nations[o] ? civ.nations[o].tech : 0.6;
+      t.need = { grain: URB[t.kind], fish: 0, timber: 0.3 * URB[t.kind], stone: t.kind === 'hamlet' ? 0.05 : 0.15 * URB[t.kind], ore: t.kind === 'hamlet' ? 0 : 0.1 * tech, salt: 0.1, lux: t.kind === 'city' ? 0.15 : t.kind === 'town' ? 0.05 : 0 };
+      t.size = Math.max(1, t.pop);
+    }
+    // measure against the map: a town exports what it makes at twice the map's rate per person or
+    // more, and imports what it needs at under half the rate it could get
+    const rate = Object.fromEntries(G.map(g => { let mk = 0, pp = 0; for (const t of towns) { mk += t.make[g]; pp += t.size; } return [g, mk / Math.max(1, pp)]; }));
+    for (const t of towns) {
+      t.exports = []; t.imports = [];
+      for (const g of G) {
+        const per = t.make[g] / t.size, r = rate[g] > 0 ? per / rate[g] : 0;
+        const food = g === 'grain' ? (t.make.grain + t.make.fish) / t.size / Math.max(1e-9, rate.grain + rate.fish) : r;
+        if (r >= 2 && t.make[g] >= 0.8) t.exports.push([g, r]);
+        else if (t.need[g] > 0 && rate[g] > 0 && (g === 'grain' ? food : r) / t.need[g] < 0.5) t.imports.push([g, t.need[g] / Math.max(0.05, g === 'grain' ? food : r)]);
+      }
+      t.exports.sort((a, b) => b[1] - a[1]); t.imports.sort((a, b) => b[1] - a[1]);
+      t.exports = t.exports.slice(0, 3).map(([g]) => g); t.imports = t.imports.slice(0, 3).map(([g]) => g);
+    }
+    const COL = { grain: [230, 200, 74], fish: [74, 192, 208], timber: [63, 154, 69], stone: [154, 154, 154], ore: [192, 96, 58], salt: [240, 240, 240], lux: [192, 96, 208] };
+    const color = i => {
+      let g0 = null, v = 0; for (const g of G) { const w2 = pot[g][i] * (g === 'lux' ? 0.6 : 1); if (w2 > v) { v = w2; g0 = g; } }
+      if (g0) v = pot[g0][i];
+      const own = owner[i];
+      if (!g0) return W.land[i] && LK[i] !== 1 ? [34, 32, 30] : [14, 20, 30];
+      const edge = own >= 0 && ring(i, 1, 1).some(j => owner[j] >= 0 && owner[j] !== own);
+      const k = (0.3 + 0.7 * Math.min(1, v)) * (own >= 0 ? 1 : 0.35) * (edge ? 0.55 : 1);
+      return COL[g0].map(c => Math.round(c * k));
+    };
+    return { goods: G, pot, luxKind, LUX, owner, towns, rate, color };
+  }
+
   // what the generator made, so the Query tool can tell hand edits apart
   W.made = { terr: m.terr.slice(), ground: m.ground.slice(), paths: Object.fromEntries(PATHS.map(p => [p.id, m.paths[p.id].map(v => v & 15)])), markers: m.markers.map(k => k.y * cols + k.x + ':' + k.id) };
 }
@@ -3256,6 +3332,23 @@ function queryHtml(x, y) {
     else R2.push('No realm rules it today.');
     sec('Rulers', R2);
   }
+  // trade: what this tile yields, and what the town whose lands it lies in makes and lacks
+  if (ready && W.econ) {
+    const e = W.econ, T2 = [], nameOf = g => g === 'lux' ? 'luxuries' : g;
+    const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0];
+    const grade = v => v >= 0.75 ? 'rich' : v >= 0.4 ? 'fair' : 'poor';
+    const yields = e.goods.filter(g => e.pot[g][i] >= 0.1).sort((a, b) => e.pot[b][i] - e.pot[a][i])
+      .map(g => `${g === 'lux' ? e.LUX[e.luxKind[i]] : g} (${grade(e.pot[g][i])})`);
+    const t = e.owner[i] >= 0 ? e.towns[e.owner[i]] : null;
+    if (yields.length && !(t && t.cell === i)) T2.push(`Yields ${list(yields)}.`);
+    if (t) {
+      const lux = g => g === 'lux' ? t.lux : g;
+      T2.push(`${t.cell === i ? 'This is' : 'Part of the lands of'} <b>${esc(t.name)}</b>, a ${t.kind} of about ${ppl(t.pop)} people.`);
+      T2.push(t.exports.length ? `${esc(t.name)} makes more ${list(t.exports.map(lux))} than it needs, and trades it away.` : `${esc(t.name)} makes about what it needs, with nothing much to spare.`);
+      if (t.imports.length) T2.push(`It lacks ${list(t.imports.map(lux).map(nameOf))}, and must bring ${t.imports.length > 1 ? 'them' : 'it'} in.`);
+    } else if (W.land[i]) T2.push('No town works this land.');
+    sec('Trade', T2);
+  }
   // what's here, and why
   const why = ready && W.why ? W.why : null;
   const reason = (cell, id) => { const r = why && why.get(cell); return r && r[id] ? r[id].map(esc).join(' ') : null; };
@@ -3271,7 +3364,7 @@ function queryHtml(x, y) {
   for (const p of PATHS) {
     const v = map.paths[p.id][i] & 15; if (!v) continue;
     let r = reason(i, p.id);
-    if (p.id === 'border' && c) { const ks = new Set([c.owner[i]]); for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < cols && Y < map.rows) ks.add(c.owner[Y * cols + X]); } const names = [...ks].filter(k => nat(k)).map(realm); if (names.length > 1) r = 'Border between ' + names.join(' and ') + '.'; }
+    if (p.id === 'border' && c) { const ks = new Set([c.owner[i]]); for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < cols && Y < map.rows) ks.add(c.owner[Y * cols + X]); } const names = [...ks].filter(k => nat(k)).map(realm); if (names.length > 1) r = 'Border between ' + names.join(' and ') + '.'; }
     if (!r && (p.id === 'river' || p.id === 'wriver') && ready && W.land[i]) r = p.id === 'wriver' ? esc(QWHY.wriver) : 'River, carrying rain downhill to the sea.';
     add(p.name, r || esc(QWHY[p.id] || ''));
     if (['road', 'trail', 'rail'].includes(p.id) && (v === 5 || v === 10) && water === 15 - v) add('Bridge', `the ${p.name.toLowerCase()} crosses the ${map.paths.canal[i] ? 'canal' : 'river'} straight on here.`);
