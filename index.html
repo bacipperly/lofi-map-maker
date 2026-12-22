@@ -1437,6 +1437,7 @@ function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { tr
 const SIM_VERSION = 3;   // 2: colonists; 3: crises (break-aways, decline, conquest)
 let simVer = SIM_VERSION;   // the version generate() simulates; older maps are replayed at their own
 let queryCell = null, upCache = null;
+let histData = null;
 let histOn = false, histV = 1000, histPast = null, histPlayT = 0, histFrameKey = '';   // history playback   // the Query tool's tile and its cached river catchments
 let tool = 'pick', cur = TERRAIN_BY.pines, zoom = 2, showGrid = true, brushSize = 3;
 const TH = () => map._merged || (map._merged = (t => { if (!t.canal) t.canal = t.river; if (!t.aqueduct) t.aqueduct = t.wall || t.ink; return t; })(Object.assign({}, THEMES[map.theme] || THEMES.haunt, map.custom || {})));
@@ -2293,6 +2294,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   const why = W.why = new Map();
   const note = (j, id, text) => { if (j == null || j < 0 || !text) return; let o2 = why.get(j); if (!o2) why.set(j, o2 = {}); const a = o2[id] || (o2[id] = []); if (!a.includes(text) && a.length < 4) a.push(text); };
   const nm = j => histName(climate.seed + '|' + j);
+  const routes = W.routes = [];   // each road, trail, railway and sea lane with the two places it joins, for History
   const LK = W.lake, land = W.land.map((v, i) => v && LK[i] !== 1 ? 1 : 0);   // lake water is not land
   const R = W.rand, H = W.heightM, T = W.temp, M = W.moist, BIO = WorldGen.BIOMES, cs = W.settings;
   const xy = i => [i % cols, (i / cols) | 0];
@@ -2688,8 +2690,9 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     const path = []; for (let st = end; ; st = prev[st]) { path.push(st >> 2); if (prev[st] < 0) break; }
     return path.reverse();
   }
-  function lay(path, type, reason) {
+  function lay(path, type, reason, ends) {
     if (!path) return;
+    if (ends) routes.push({ type, cells: path.slice(), a: ends[0], b: ends[1] });
     const wasRoad = path.map(i => m.paths.road[i]);
     if (reason) path.forEach((i, k) => { if (type === 'trail' && wasRoad[k]) return; for (const r of [].concat(reason)) note(i, m.paths.tunnel[i] || (type === 'road' && rock(i)) ? 'tunnel' : type, r); });
     for (let j = 0; j + 1 < path.length; j++) {
@@ -2717,8 +2720,8 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       const d = dist2(vill[p], vill[q]); if (!extra || d < extra[2]) extra = [p, q, d];
     }
     if (o.roads) {
-      edges.sort((x, y) => x[2] - y[2]).forEach(e => { const p = route(vill[e[0]], vill[e[1]], 'road'); lay(p, 'road', ['Part of the road network joining the towns by their shortest links.', `Between ${nm(vill[e[0]])} and ${nm(vill[e[1]])}.`]); if (p && p.length > longest.length) longest = p; });
-      if (extra && extra[2] < avg * 1.6 && R() < 0.7) lay(route(vill[extra[0]], vill[extra[1]], 'trail'), 'trail', `Trail between ${nm(vill[extra[0]])} and ${nm(vill[extra[1]])}: a shortcut that closes a loop in the road network.`);
+      edges.sort((x, y) => x[2] - y[2]).forEach(e => { const p = route(vill[e[0]], vill[e[1]], 'road'); lay(p, 'road', ['Part of the road network joining the towns by their shortest links.', `Between ${nm(vill[e[0]])} and ${nm(vill[e[1]])}.`], [vill[e[0]], vill[e[1]]]); if (p && p.length > longest.length) longest = p; });
+      if (extra && extra[2] < avg * 1.6 && R() < 0.7) lay(route(vill[extra[0]], vill[extra[1]], 'trail'), 'trail', `Trail between ${nm(vill[extra[0]])} and ${nm(vill[extra[1]])}: a shortcut that closes a loop in the road network.`, [vill[extra[0]], vill[extra[1]]]);
     }
   }
   // railways: the most advanced living nation links its capital to its biggest towns, late in the
@@ -2732,6 +2735,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         const from = net.reduce((a, b) => dist2(st, b) < dist2(st, a) ? b : a);
         const p = route(from, st, 'rail'); if (!p || p.length > 60) continue;
         for (let q = 0; q + 1 < p.length; q++) connect('rail', xy(p[q]), xy(p[q + 1]));
+        routes.push({ type: 'rail', cells: p.slice(), a: from, b: st });
         for (const q of p) { note(q, 'rail', `Built by ${realm(k)}, the most advanced realm, over flat, open ground.`); note(q, 'rail', `On the line from ${railTech.name} to ${nm(st)}.`); }
         net = net.concat(p);
       }
@@ -2812,7 +2816,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   if (o.settle && o.roads && vill.length && R() < 0.8) {
     let best = null;
     for (let j = 0; j < n; j++) if (land[j] && W.distWater[j] === 1 && !m.paths.river[j]) for (const v of vill) { const d = dist2(j, v); if (d > 3 && (!best || d < best[2])) best = [j, v, d]; }
-    if (best) { const p = route(best[1], best[0], 'road'); if (p) { lay(p, 'road', `Road from ${nm(best[1])} down to its harbour.`); const [x, y] = xy(best[0]); m.markers.push({ id: 'anchor', x, y, t: 0 }); note(best[0], 'anchor', `Harbour of ${nm(best[1])}: the nearest stretch of coast to the towns.`); harbour = best[0]; } }
+    if (best) { const p = route(best[1], best[0], 'road'); if (p) { lay(p, 'road', `Road from ${nm(best[1])} down to its harbour.`, [best[1], best[0]]); W.harbour = best[0]; const [x, y] = xy(best[0]); m.markers.push({ id: 'anchor', x, y, t: 0 }); note(best[0], 'anchor', `Harbour of ${nm(best[1])}: the nearest stretch of coast to the towns.`); harbour = best[0]; } }
   }
   // sea routes: shipping lanes from the harbour out to sea and to another island
   if (o.sea && harbour >= 0) seaRoutes();
@@ -2861,6 +2865,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     const trace = t => { const p = []; for (let i = t; i >= 0; i = prev[i]) p.push(i); return p.reverse(); };
     const lane = p => {
       for (let j = 0; j + 1 < p.length; j++) connect('sea', xy(p[j]), xy(p[j + 1]));
+      routes.push({ type: 'sea', cells: p.slice(), a: harbour, b: -1 });
       for (const i of p) note(i, 'sea', isleLand >= 0 && p[p.length - 1] === isleLand ? 'Shipping lane from the harbour to the nearest other island.' : 'Shipping lane from the harbour out to the open sea.');
       for (const i of p) if (!land[i]) m.terr[i] = 0;          // clear waves under the lane so it reads
     };
@@ -3036,7 +3041,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     if (o.roads && vill.length) pois.slice(0, 3).forEach(pi => {
       const v = vill.reduce((a, b) => dist2(pi, b) < dist2(pi, a) ? b : a);
       const mk = m.markers.find(k => k.y * cols + k.x === pi), mn = mk && MARKER_BY[mk.id] ? MARKER_BY[mk.id].name.toLowerCase() : 'landmark';
-      lay(route(v, pi, 'trail'), 'trail', `Trail from ${nm(v)} out to the ${mn}.`);
+      lay(route(v, pi, 'trail'), 'trail', `Trail from ${nm(v)} out to the ${mn}.`, [v, pi]);
     });
   }
   // treasure and mysteries: a chest in a cave, a gem in the high rock near the mine, a sword on an
@@ -3276,10 +3281,12 @@ function openHistory() {
   }
   $('#histTicks').innerHTML = ticks.join('');
   $('#histTicks').querySelectorAll('i').forEach(t => t.onclick = () => { histStop(); histSet(+t.dataset.v); });
+  histData = histPrepare(c);
   $('#histBar').hidden = false; $('#histBtn').classList.add('on');
-  histSet(0); histStart();
+  histSet(0); histStart(); requestAnimationFrame(histAnim);
 }
-function closeHistory() { histStop(); histOn = false; histPast = null; $('#histBar').hidden = true; $('#histBtn').classList.remove('on'); needPresent = true; }
+function histAnim() { if (!histOn) return; needPresent = true; requestAnimationFrame(histAnim); }   // keeps the towns pulsing
+function closeHistory() { histStop(); histOn = false; histPast = null; histData = null; $('#histBar').hidden = true; $('#histBtn').classList.remove('on'); needPresent = true; }
 function histSet(v) { histV = Math.max(0, Math.min(1000, v)); $('#histRange').value = histV; histLabel(); needPresent = true; }
 function histStart() { if (histV >= 1000) histSet(0); histPlayT = performance.now(); $('#histPlay').textContent = '❚❚'; requestAnimationFrame(histTick); }
 function histStop() { histPlayT = 0; $('#histPlay').textContent = '▶'; }
@@ -3324,6 +3331,103 @@ function drawHistory(c, w, h) {
   const f = histFrame(civ, histV), key = f + '|' + map.theme;
   if (key !== histFrameKey || !histCanvas) { histCanvas = historyLayer(civ, f, T); histFrameKey = key; }
   c.drawImage(histCanvas, 0, 0, w, h);
+  histPulses(c, civ, f, w / (map.cols * C));
+}
+// the living towns breathe: a warm glow over each, swelling and fading on its own rhythm, sized to
+// the town's spread; the growing tip of each road flickers as it creeps forward
+function histPulses(c, civ, f, sc) {
+  const D = histData; if (!D) return;
+  const now = performance.now(), cols = map.cols;
+  c.save(); c.globalCompositeOperation = 'lighter';
+  for (const st of D.sites) {
+    const g = st.g[f]; if (g < 0.12) continue;
+    const cx = (st.i % cols + 0.5) * C * sc, cy = (((st.i / cols) | 0) + 0.5) * C * sc;
+    const r = (st.reach * g + 1.5) * C * sc * (1 + 0.08 * Math.sin(now / 650 + st.phase));
+    const a = (0.15 + 0.1 * Math.sin(now / 650 + st.phase)) * (0.5 + g / 2);
+    const gr = c.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, `rgba(255,170,70,${a})`); gr.addColorStop(0.6, `rgba(255,140,50,${a * 0.45})`); gr.addColorStop(1, 'rgba(255,120,40,0)');
+    c.fillStyle = gr; c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
+  }
+  for (const i of D.tipsAt(f)) {
+    const cx = (i % cols + 0.5) * C * sc, cy = (((i / cols) | 0) + 0.5) * C * sc, r = C * sc * (0.9 + 0.3 * Math.sin(now / 120 + i));
+    const gr = c.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, 'rgba(255,230,160,0.55)'); gr.addColorStop(1, 'rgba(255,200,100,0)');
+    c.fillStyle = gr; c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
+  }
+  c.restore();
+}
+// Dates for everything people built. Towns and roads are placed from today's population, so their
+// past is read back from the population history: a town's houses and fields spread outward from
+// its heart as its people grow (along a ragged edge) and draw back when they shrink; a road creeps
+// out from the older of its two towns once both stand; a fallen capital is a city until its fall,
+// then ruins. Realm works (walls, canals, aqueducts, temples) wait for their realm to come of age.
+function histPrepare(c) {
+  const W = lastWorld, cols = map.cols, rows = map.rows, n = cols * rows, F = c.mig + c.ages, late = c.mig + Math.round(c.ages * 0.6);
+  const snapAt = f => c.popHist[Math.min(c.popHist.length - 1, f < c.mig ? f >> 1 : (c.mig >> 1) + f - c.mig)];
+  const popNear = (snap, i) => { let t = 0; const x = i % cols, y = (i / cols) | 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < cols && Y < rows) t += Math.expm1(snap[Y * cols + X] / 20); } return t; };
+  const dist = (a, b) => Math.hypot(a % cols - b % cols, ((a / cols) | 0) - ((b / cols) | 0));
+  const sites = (c.siteList || []).map(st => ({ i: st.i, kind: st.kind }));
+  for (const nt of c.nations) if (!nt.alive && (nt.peak || 0) >= 3 && !sites.some(q => q.i === nt.core)) sites.push({ i: nt.core, kind: 'city', fell: c.mig + nt.fell });
+  for (const st of sites) {
+    const v = new Float32Array(F); let pk = 0;
+    for (let f = 0; f < F; f++) { v[f] = popNear(snapAt(f), st.i); if (v[f] > pk) pk = v[f]; }
+    const end = st.fell != null ? pk : v[F - 1];   // a standing town ends at its full size on the map
+    st.g = v.map(x => end > 0 ? Math.min(1, Math.sqrt(x / end)) : 0);
+    if (st.fell != null) for (let f = st.fell; f < F; f++) st.g[f] = 0;
+    else st.g[F - 1] = 1;                          // the last year is the finished map
+    st.found = F - 1; for (let f = 0; f < F; f++) if (st.g[f] >= 0.35) { st.found = f; break; }
+    st.phase = (st.i * 2.39) % 6.283; st.reach = 1;
+  }
+  const nearest = (i, living) => { let b = null, bd = 1e9; for (const st of sites) { if (living && st.fell != null) continue; const d = dist(st.i, i); if (d < bd) { bd = d; b = st; } } return [b, bd]; };
+  const jit = i => { let h = Math.imul(i ^ 0x5bd1e995, 2654435761); h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13; return (h >>> 0) / 4294967296; };
+  const HUMAN = new Set(['village', 'city', 'tents', 'crops', 'fences', 'grave', 'ruins']);
+  const tiles = [];
+  for (let i = 0; i < n; i++) {
+    const tv = map.terr[i], id = tv ? TERRAIN[tv - 1].id : null, blocks = GROUND_BY_VAL[map.ground[i]] && GROUND_BY_VAL[map.ground[i]].id === 'blocks';
+    if (!(id && HUMAN.has(id)) && !blocks) continue;
+    const [st, d] = nearest(i, id !== 'ruins'), t = { i, id: blocks ? 'blocks' : id, st: d <= 7 ? st : null, d: d + jit(i) * 1.6 + (id === 'crops' || id === 'fences' ? 0.8 : 0) };
+    if (id === 'ruins') { if (st && st.fell != null && d <= 3.5) t.fallCity = true; else { t.st = null; t.from = Math.min(F - 1, c.mig + Math.max(0, c.PpkT[i]) + 2); } }
+    if (t.st) t.st.reach = Math.max(t.st.reach, t.d + 0.5);
+    tiles.push(t);
+  }
+  // roads, trails, railways and sea lanes: when each cell is reached
+  const DATED = ['road', 'trail', 'tunnel', 'rail', 'sea', 'canal', 'aqueduct', 'wall'];
+  const appear = Object.fromEntries(DATED.map(id => [id, new Float32Array(n).fill(Infinity)]));
+  const siteAt = new Map(sites.map(st => [st.i, st])), found = cell => siteAt.has(cell) ? siteAt.get(cell).found : null;
+  let harbourAt = Infinity;
+  const grow = (cells, s0, ids) => { const D = Math.max(2, Math.ceil(cells.length / 6)); cells.forEach((cell, k) => { const when = s0 + D * k / Math.max(1, cells.length - 1); for (const id of ids) if (map.paths[id][cell] && when < appear[id][cell]) appear[id][cell] = when; }); return s0 + D; };
+  const routes = W.routes || [];
+  for (const r of routes) {
+    if (r.type === 'sea') continue;
+    let fa = found(r.a), fb = found(r.b);
+    if (fa == null && fb == null) fa = fb = late; else if (fa == null) fa = fb + 2; else if (fb == null) fb = fa + 2;
+    let s0 = Math.max(c.mig, fa, fb); if (r.type === 'rail') s0 = Math.max(s0, F - 5);
+    const end = grow(fa <= fb ? r.cells : r.cells.slice().reverse(), s0, r.type === 'rail' ? ['rail'] : ['road', 'trail', 'tunnel']);
+    if (r.b === W.harbour && r.type !== 'rail') harbourAt = Math.min(harbourAt, end);
+  }
+  if (harbourAt === Infinity) harbourAt = late;
+  for (const r of routes) if (r.type === 'sea') grow(r.cells, harbourAt + 1, ['sea']);
+  const realmAge = (cell, k) => { const o = c.owner[cell], nt = o >= 0 ? c.nations[o] : null; return nt ? c.mig + nt.born + k : late; };
+  for (const id of DATED) for (let i = 0; i < n; i++) if (map.paths[id][i]) {
+    if (appear[id][i] === Infinity) appear[id][i] = id === 'canal' ? realmAge(i, 10) : id === 'aqueduct' || id === 'wall' ? realmAge(i, 15) : id === 'rail' ? F - 3 : late;
+    appear[id][i] = Math.min(appear[id][i], F - 1);
+  }
+  // markers: towns with their town, realm works with their realm, legends and landmarks always
+  const ALWAYS = new Set(['compass', 'spring', 'cave', 'dragon', 'skull', 'star', 'x', 'chest', 'gem', 'key', 'coin', 'portal', 'sword']);
+  const marks = [];
+  for (const m of map.markers) {
+    if (m.id === 'castle') continue;                                   // drawn with their realms
+    const cell = m.y * cols + m.x; let when;
+    if (ALWAYS.has(m.id) || NOTE_IDS.has(m.id)) when = 0;
+    else if (m.id === 'ring') when = found(cell) ?? late;
+    else if (m.id === 'anchor') when = cell === W.harbour ? harbourAt : harbourAt + 3;
+    else if (m.id === 'boat') when = harbourAt + 4;
+    else if (['flag', 'tower', 'keep', 'temple', 'gate'].includes(m.id)) when = realmAge(cell, m.id === 'temple' ? 15 : 5);
+    else { const [st, d] = nearest(cell); when = st && d <= 8 ? Math.max(c.mig, st.found + 2) : late; }
+    marks.push({ m, when: Math.min(when, F - 1) });
+  }
+  const tipsAt = f => { if (!histPlayT) return []; const out = []; for (const id of ['road', 'trail', 'tunnel', 'rail', 'sea']) { const a = appear[id]; for (let i = 0; i < n; i++) if (a[i] <= f && a[i] > f - 1.2) out.push(i); } return out.slice(0, 60); };
+  return { sites, tiles, appear, marks, tipsAt };
 }
 function historyLayer(civ, f, T) {
   const W = lastWorld, cols = map.cols, rows = map.rows, n = cols * rows;
@@ -3333,6 +3437,20 @@ function historyLayer(civ, f, T) {
   const tick = f - civ.mig, own = new Int16Array(n).fill(-1);
   if (tick >= 0) for (let i = 0; i < n; i++) { const ev = civ.rule[i]; if (!ev) continue; for (const [t, to] of ev) { if (t > tick) break; own[i] = to; } }
   const dry = i => W.land[i] && !W.lake[i];
+  const D = histData, built = new Uint8Array(n);
+  // what people have built by now (see histPrepare), marked first so the population dots stay off it
+  const tileNow = [];
+  if (D) {
+    for (const t of D.tiles) {
+      let id = null;
+      if (t.id === 'ruins' && t.fallCity) id = f >= t.st.fell ? 'ruins' : (t.st.g[f] >= 0.12 + 0.88 * t.d / t.st.reach ? 'village' : null);
+      else if (t.id === 'ruins') id = f >= t.from ? 'ruins' : null;
+      else if (t.st) id = t.st.g[f] >= 0.12 + 0.88 * t.d / t.st.reach ? t.id : null;
+      else id = f >= civ.mig + Math.round(civ.ages * 0.6) ? t.id : null;
+      if (id) { tileNow.push([t.i, id]); built[t.i] = 1; }
+    }
+    for (const id in D.appear) { const a = D.appear[id]; for (let i = 0; i < n; i++) if (a[i] <= f) built[i] = 1; }
+  }
   const front = civ.aMax * (f + 1) / (civ.mig * 0.8);               // the foragers' frontier, as in the simulation
   for (let i = 0; i < n; i++) {
     if (!dry(i)) continue;
@@ -3340,8 +3458,8 @@ function historyLayer(civ, f, T) {
     const reached = (civ.arrive[i] >= 0 && civ.arrive[i] <= f) || civ.A[i] <= (f < civ.mig ? front : civ.aMax);
     if (!reached) { x.fillStyle = 'rgba(0,0,0,0.55)'; x.fillRect(px, py, C, C); continue; }   // nobody has come yet
     const o = own[i];
-    if (o >= 0) { x.fillStyle = `hsla(${histHue(o)},70%,55%,0.3)`; x.fillRect(px, py, C, C); }
-    const lv = Math.min(16, Math.round(pop[i] / 12.4));
+    if (o >= 0) { x.fillStyle = `hsla(${histHue(o)},70%,55%,${built[i] ? 0.16 : 0.3})`; x.fillRect(px, py, C, C); }
+    const lv = built[i] ? 0 : Math.min(16, Math.round(pop[i] / 12.4));
     if (lv) x.drawImage(histDots[lv], px, py);
   }
   // borders between realms, a pixel inside each realm's edge
@@ -3353,6 +3471,35 @@ function historyLayer(civ, f, T) {
     if (cy === rows - 1 || own[i + cols] !== o) x.fillRect(px, py + C - 1, C, 1);
     if (cx === 0 || own[i - 1] !== o) x.fillRect(px, py, 1, C);
     if (cx === cols - 1 || own[i + 1] !== o) x.fillRect(px + C - 1, py, 1, C);
+  }
+  // towns, fields and ruins; then roads, trails, railways and the rest, each trimmed to the
+  // neighbours that already exist so a creeping road ends cleanly; then bridges and markers
+  if (D) {
+    for (const [i, id] of tileNow) {
+      const px = (i % cols) * C, py = ((i / cols) | 0) * C, solid = map.ground[i] === 1 || id === 'blocks';
+      if (id === 'blocks') { const G = GROUND.find(g => g.id === 'blocks'); x.fillStyle = T.land; x.fillRect(px, py, C, C); x.drawImage(glyphImg(groundGlyph(G), T.dither || T.land), px, py); continue; }
+      const b = TERRAIN_BY[id], gs = glyphsFor(b), gl = gs[map.vari[i] % gs.length];
+      x.drawImage(glyphImg(gl, colorFor(b.colors[0], solid, map.tint[i]), colorFor(b.colors[1] || b.colors[0], solid, 0)), px, py);
+    }
+    const FAM = { road: 'r', trail: 'r', tunnel: 'r' }, vis = (id, j) => { if (FAM[id]) return ['road', 'trail', 'tunnel'].some(q => D.appear[q][j] <= f) || built[j] && !D.appear.road; return D.appear[id][j] <= f; };
+    for (const p of PATHS) {
+      const a = D.appear[p.id]; if (!a) continue;
+      for (let i = 0; i < n; i++) {
+        if (!(a[i] <= f)) continue;
+        const cx = i % cols, cy = (i / cols) | 0; let mask = map.paths[p.id][i] & 15;
+        if (cy === 0 || !vis(p.id, i - cols)) mask &= ~1; if (cx === cols - 1 || !vis(p.id, i + 1)) mask &= ~2; if (cy === rows - 1 || !vis(p.id, i + cols)) mask &= ~4; if (cx === 0 || !vis(p.id, i - 1)) mask &= ~8;
+        if (!mask) mask = map.paths[p.id][i] & 15;
+        const solid = map.ground[i] === 1;
+        x.drawImage(pathImg(p, mask, colorFor(p.color, solid, 0), solid ? T.land : T.bg), cx * C, cy * C);
+        const r = mask, wm = (map.paths.wriver[i] || map.paths.river[i] || map.paths.canal[i]) & 15;
+        if (['road', 'trail', 'rail'].includes(p.id) && (r === 5 || r === 10) && wm === 15 - r) x.drawImage(bridgeImg(p, r === 5, map.paths.wriver[i] || map.paths.canal[i] ? 4 : 2, colorFor(p.color, solid, 0), solid ? T.land : T.bg), cx * C, cy * C);
+      }
+    }
+    for (const { m, when } of D.marks) {
+      if (when > f) continue; const mk = MARKER_BY[m.id]; if (!mk || ['compass', 'spring', 'cave', 'dragon'].includes(m.id)) continue;   // the last four are in the bare map
+      const solid = map.ground[m.y * cols + m.x] === 1, pos = markerPos(mk, m.x, m.y);
+      x.drawImage(glyphImg(markerGlyph(mk), colorFor(mk.color, solid, m.t), null, solid ? T.land : T.bg), pos.x - 1, pos.y - 1);
+    }
   }
   // the first landing, during the migration; capitals of standing realms, and ruins of fallen ones
   const mark = (id, cell, col) => { const mk = MARKER_BY[id], g = markerGlyph(mk), pos = markerPos(mk, cell % cols, (cell / cols) | 0); x.drawImage(glyphImg(g, col, null, T.bg), pos.x - 1, pos.y - 1, g.w + 2, g.h + 2); };
