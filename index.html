@@ -2118,7 +2118,7 @@ $('#editGlyphBtn').onclick = () => openEditor(cur);
 // grouped for the panel; GEN_OPTS stays a flat list of [key, label]
 const GEN_GROUPS = [
   ['Land', [['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland']]],
-  ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves'], ['deep', 'Deep sea']]],
+  ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves']]],
   ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['canals', 'Canals & aqueducts'], ['sea', 'Sea routes & boats'],
     ['farms', 'Farmland, fences & windmills'], ['heritage', 'Graveyards, ruins, temples & shrines'], ['forts', 'Watchtowers, keeps, gates & flags'], ['outposts', 'Lighthouses, wells, caves, camps & signs']]],
   ['Landmarks', [['poi', 'Landmarks (mine, dragon, inn, skulls…)'], ['treasure', 'Treasure & mysteries (chest, key, gem, portal…)']]],
@@ -2178,7 +2178,6 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     if (o.shore && d === 1) m.ground[i] = 2;
     else if (o.shore && d === 2) m.ground[i] = R() < 0.55 ? 2 : 3;
     else if (o.shore && d === 3 && R() < 0.5) m.ground[i] = 3;
-    else if (o.deep && d >= 6 && !reserved(x, y) && R() < 0.12 + 0.04 * Math.min(4, d - 6)) put(i, 'deep', 1);   // open ocean far from any coast, thicker further out
     else if (o.waves && d > 2 && !reserved(x, y)) put(i, 'water', 0.07);
   }
   // biomes → brushes
