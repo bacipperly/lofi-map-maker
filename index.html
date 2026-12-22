@@ -1752,7 +1752,7 @@ const itemEls = new Map();
 function thumb(item) {
   const T = TH();
   const gl = item.kind === 'marker' ? markerGlyph(item) : null;
-  const w = gl ? Math.max(8, gl.w + 2) : 8, h = gl ? Math.max(8, gl.h + 2) : 8, size = Math.max(w, h);
+  const w = gl ? Math.max(8, gl.w + 2) : 8, h = gl ? Math.max(8, gl.h + 2) : 8, size = item.kind === 'path' ? 16 : Math.max(w, h);
   const cv = mkCanvas(size, size), x = cv.getContext('2d');
   x.fillStyle = T.bg; x.fillRect(0, 0, size, size);
   if (item.kind === 'ground') {
@@ -1761,7 +1761,10 @@ function thumb(item) {
   } else if (item.kind === 'terrain') {
     x.drawImage(glyphImg(glyphsFor(item)[0], colorFor(item.colors[0], false, 0), colorFor(item.colors[1] || item.colors[0], false, 0)), 0, 0);
   } else if (item.kind === 'path') {
-    x.drawImage(pathImg(item, E | S | PR, colorFor(item.color, false, 0), T.bg), 0, 0);
+    // a short S-bend over 2×2 cells: in from the left, a straight run, then a turn each way, out on the
+    // right, so the swatch shows the path's pattern, its outline and how it turns (square or diagonal)
+    const col = colorFor(item.color, false, 0);
+    for (const [cx, cy, mk] of [[0, 0, W | E], [1, 0, W | S], [1, 1, N | E]]) x.drawImage(pathImg(item, mk | PR, col, T.bg), cx * 8, cy * 8);
   } else {
     x.drawImage(glyphImg(gl, colorFor(item.color, false, 0), null, T.bg), Math.floor((size - gl.w - 2) / 2), Math.floor((size - gl.h - 2) / 2));
   }
