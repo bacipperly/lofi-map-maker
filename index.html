@@ -759,6 +759,7 @@ HAUNT</textarea>
     if (layer === 'moisture') return w.land[i] ? ramp(MOIST, w.moist[i]) : [16, 32, 44];
     if (layer.startsWith('civ')) return root.CivSim.color(w, layer, i);
     if (layer === 'econ') return w.econ ? w.econ.color(i) : [0, 0, 0];
+    if (layer === 'trade') return w.trade ? w.trade.color(i) : w.land[i] ? [34, 32, 30] : [14, 20, 30];
     if (layer === 'flow') {
       if (!w.land[i]) return [14, 22, 34];
       if (w.lake[i] === 1) return [70, 150, 230];
@@ -1374,6 +1375,7 @@ const MARKERS = [
   MK('compass','Compass','ink', makeCompass()),
   MK('mine','Mine','ink','.11..11. 1.1..1.1 ...11... ...11... ..1..1.. .1....1. 1......1 ........'),
   MK('dragon','Dragon','danger','1..11..1 11.11.11 11111111 .111111. ..1111.. ...11... ....1... ...1....'),
+  MK('market','Market','ink','11111111 1.1.1.1. 11111111 1......1 1.11.1.1 1.11.111 11111111 ........'),
   MK('inn','Inn','ink','........ .1111... 111111.. .1111.1. .1111..1 .1111.1. .1111... ........'),
   MK('windmill','Windmill','ink','1.....1. .1...1.. ..1.1... ..111... .1.1.1.. 1.111.1. ..111... ..111...'),
   MK('portal','Portal','magic','..1111.. .1....1. 1..11..1 1.1..1.1 1.1..1.1 1..11..1 .1....1. ..1111..'),
@@ -1436,7 +1438,7 @@ function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { tr
 /* ---------------- UI state ---------------- */
 // the simulation's version, stored with each generated map: a map made by an older version is
 // replayed the old way, so its rebuilt history still matches the towns and roads it was saved with
-const SIM_VERSION = 4;   // 2: colonists; 3: crises (break-aways, decline, conquest); 4: railways carry goods
+const SIM_VERSION = 5;   // 2: colonists; 3: crises (break-aways, decline, conquest); 4: railways carry goods; 5: trade places ports, lanes, roads and markets
 let simVer = SIM_VERSION;   // the version generate() simulates; older maps are replayed at their own
 let queryCell = null, upCache = null;
 let histData = null;
@@ -1663,6 +1665,7 @@ const VIEW_LAYERS = [
   ['civA', 'Arrival time', 'people', 'When people first reached each place: blue early, red late.'],
   ['civP', 'Population', 'people', 'Where people live at the end of the history. Brighter is denser.'],
   ['civN', 'Nations', 'people', 'Each colour is a nation. Grey is settled but unclaimed.'],
+  ['trade', 'Trade', 'people', 'Where goods move: orange over land, blue by sea, brighter where busier; white marks the ports. Only maps generated with trade have it.'],
   ['econ', 'Resources', 'people', 'What the land yields most: gold grain, teal fish, green timber, grey stone, rust ore, white salt, purple luxuries (wine, spices, furs, gems). Brighter is richer; dark lines bound each town\'s lands, and land outside them is dimmed.'],
 ];
 const VIEW_BY = Object.fromEntries(VIEW_LAYERS.map(v => [v[0], v]));
@@ -2269,7 +2272,7 @@ $('#editGlyphBtn').onclick = () => openEditor(cur);
 const GEN_GROUPS = [
   ['Land', [['relief', 'Mountains, hills & peaks'], ['forest', 'Forests'], ['biomes', 'Deserts, swamps, tundra & ice'], ['cover', 'Grassland']]],
   ['Water', [['rivers', 'Rivers & springs'], ['shore', 'Shoreline dither'], ['waves', 'Ocean waves'], ['flats', 'Tidal flats (hatch)']]],
-  ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['canals', 'Canals & aqueducts'], ['rail', 'Railways'], ['walls', 'City & frontier walls'], ['plazas', 'City squares (blocks)'], ['sea', 'Sea routes & boats'],
+  ['People & places', [['settle', 'Towns, cities & castles'], ['nations', 'Nation borders'], ['roads', 'Roads, trails & tunnels'], ['canals', 'Canals & aqueducts'],  ['rail', 'Railways'], ['trade', 'Trade: ports, markets & trade roads'], ['walls', 'City & frontier walls'], ['plazas', 'City squares (blocks)'], ['sea', 'Sea routes & boats'],
     ['farms', 'Farmland, fences & windmills'], ['heritage', 'Graveyards, ruins, temples & shrines'], ['forts', 'Watchtowers, keeps, gates & flags'], ['outposts', 'Lighthouses, wells, caves, camps & signs']]],
   ['Landmarks', [['poi', 'Landmarks (mine, dragon, inn, skulls…)'], ['treasure', 'Treasure & mysteries (chest, key, gem, portal…)']]],
   ['Map dressing', [['compass', 'Compass'], ['title', 'Title label']]],
@@ -2816,15 +2819,15 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
       shuffle(cells).slice(0, 1 + (R() < 0.5 ? 1 : 0)).forEach(j => { m.terr[j] = 0; m.ground[j] = GROUND.find(g => g.id === 'blocks').gval; note(j, 'blocks', `Paved square at the heart of ${nm(c)}.`); });
     }
   }
-  // harbour
+  // harbour (maps made before trade; from version 5 trade places the ports, below)
   let harbour = -1;
-  if (o.settle && o.roads && vill.length && R() < 0.8) {
+  if (simVer < 5 && o.settle && o.roads && vill.length && R() < 0.8) {
     let best = null;
     for (let j = 0; j < n; j++) if (land[j] && W.distWater[j] === 1 && !m.paths.river[j]) for (const v of vill) { const d = dist2(j, v); if (d > 3 && (!best || d < best[2])) best = [j, v, d]; }
     if (best) { const p = route(best[1], best[0], 'road'); if (p) { lay(p, 'road', `Road from ${nm(best[1])} down to its harbour.`, [best[1], best[0]]); W.harbour = best[0]; const [x, y] = xy(best[0]); m.markers.push({ id: 'anchor', x, y, t: 0 }); note(best[0], 'anchor', `Harbour of ${nm(best[1])}: the nearest stretch of coast to the towns.`); harbour = best[0]; } }
   }
   // sea routes: shipping lanes from the harbour out to sea and to another island
-  if (o.sea && harbour >= 0) seaRoutes();
+  if (simVer < 5 && o.sea && harbour >= 0) seaRoutes();
   function seaRoutes() {
     const comp = new Int32Array(n).fill(-1), size = [];
     for (let s0 = 0; s0 < n; s0++) if (land[s0] && comp[s0] < 0) {
@@ -3074,6 +3077,161 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
     if (R() < 0.55) addMk('portal', anyOf(mystic), mystic === wilds ? 'A portal deep in the wilds.' : 'A portal among the ruins.');
   }
 
+  W.econ = economy();
+  // trade (version 5): goods flow from the towns that make more than they need to the towns that
+  // lack them, the cheapest way over land and sea. Ports open where those flows must pass between
+  // land and sea, shipping lanes join the ports that trade, the busiest routes become roads, and the
+  // towns most goods pass through hold markets.
+  W.trade = null;
+  if (simVer >= 5 && o.trade !== false && o.settle && W.econ.towns.length > 1) W.trade = tradeFlows();
+  function tradeFlows() {
+    const E = W.econ, towns = E.towns, G = E.goods, D4c = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    const goodName = (g, t) => g === 'lux' ? (t ? t.lux : 'luxuries') : g;
+    const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0] || '';
+    const seaBlocked = j => { const x = j % cols, y = (j / cols) | 0; return reserved(x, y); };
+    const PORT = 8, SHIP = 0.3, MAXC = 140;
+    let portOK = null;                                                  // null: any stretch of coast will do
+    const stepCost = (i, j) => {
+      if (land[j]) { const c = cellCost(j, 'road'); if (c === Infinity) return Infinity; return land[i] ? c : portOK && !portOK.has(j) ? Infinity : c + PORT; }
+      if (W.land[j] || seaBlocked(j)) return Infinity;                  // lakes and the map's corners
+      if (land[i]) return portOK && !portOK.has(i) ? Infinity : SHIP + PORT;
+      return SHIP;
+    };
+    // cheapest routes from one town to everywhere (a binary heap on typed arrays)
+    const hc = new Float64Array(n * 4), hi = new Int32Array(n * 4);
+    function search(src) {
+      const dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1); let hn = 0;   // full precision: the heap's keys must match
+      const srcs = [].concat(src);
+      const push = (c, i) => { let k = hn++; while (k > 0) { const p = (k - 1) >> 1; if (hc[p] <= c) break; hc[k] = hc[p]; hi[k] = hi[p]; k = p; } hc[k] = c; hi[k] = i; };
+      const pop = () => { const top = hi[0]; const c = hc[--hn], i = hi[hn]; let k = 0; for (;;) { let l = 2 * k + 1; if (l >= hn) break; if (l + 1 < hn && hc[l + 1] < hc[l]) l++; if (hc[l] >= c) break; hc[k] = hc[l]; hi[k] = hi[l]; k = l; } hc[k] = c; hi[k] = i; return top; };
+      for (const s0 of srcs) { dist[s0] = 0; push(0, s0); }
+      while (hn) {
+        const c0 = hc[0], i = pop(); if (c0 > dist[i]) continue; if (c0 > MAXC) break;
+        const x = i % cols, y = (i / cols) | 0;
+        for (const [dx, dy] of D4c) {
+          const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue;
+          const j = Y * cols + X, sc = stepCost(i, j); if (sc === Infinity) continue;
+          const nc = c0 + sc; if (nc < dist[j]) { dist[j] = nc; prev[j] = i; push(nc, j); }
+        }
+      }
+      return { dist, prev };
+    }
+    const trace = (prev, t) => { const p = []; for (let i = t; i >= 0; i = prev[i]) p.push(i); return p.reverse(); };
+    // what each town offers and wants, each good measured as a share of all of it made on the map
+    const tot = Object.fromEntries(G.map(g => [g, towns.reduce((a, t) => a + t.make[g], 0) || 1]));
+    // shares of what the map makes, scaled so a typical town weighs the same on any size of map
+    const K = towns.length / 21, unit = (g, v) => v / tot[g] * 100 * K, popTot = (towns.reduce((a, t) => a + t.size, 0) || 1) / K;
+    const offers = [], wants = [];
+    for (const t of towns) {
+      for (const g of t.exports) { const v = unit(g, t.make[g] - E.rate[g] * t.size); if (v > 0.3) offers.push({ t, mk: g === 'fish' ? 'grain' : g, g, left: v }); }
+      for (const g of t.imports) { const v = E.rate[g] > 0 ? unit(g, t.need[g] * E.rate[g] * t.size - t.make[g]) : t.need[g] * t.size / popTot * 100; if (v > 0.3) wants.push({ t, mk: g, left: v }); }
+    }
+    const edgeSea = []; for (let i = 0; i < n; i++) { const x = i % cols, y = (i / cols) | 0; if ((x === 0 || y === 0 || x === cols - 1 || y === rows - 1) && !W.land[i] && !seaBlocked(i)) edgeSea.push(i); }
+    // goods go to the nearest buyers first, as much as each side has
+    function flows() {
+      const S = new Map(); for (const o of offers) if (!S.has(o.t)) S.set(o.t, search(o.t.cell));
+      offers.forEach(o => o.rem = o.left); wants.forEach(w => w.rem = w.left);
+      const pairs = [];
+      for (const o of offers) for (const w of wants) if (o.mk === w.mk && o.t !== w.t) { const d = S.get(o.t).dist[w.t.cell]; if (d < MAXC) pairs.push([d, o, w]); }
+      pairs.sort((a, b) => a[0] - b[0] || a[1].t.k - b[1].t.k || a[2].t.k - b[2].t.k || G.indexOf(a[1].g) - G.indexOf(b[1].g));
+      const ships = [];
+      for (const [d, o, w] of pairs) { const a = Math.min(o.rem, w.rem); if (a < 0.05) continue; o.rem -= a; w.rem -= a; ships.push({ from: o.t, to: w.t, g: o.g, amt: a, path: trace(S.get(o.t).prev, w.t.cell) }); }
+      // what can't be sold or bought at home goes to or comes from lands beyond the map, by sea
+      if (edgeSea.length) {
+        const A = search(edgeSea);
+        for (const o of offers) if (o.rem >= 0.3 && A.dist[o.t.cell] < MAXC) ships.push({ from: o.t, to: null, g: o.g, amt: o.rem * 0.7, path: trace(A.prev, o.t.cell).reverse() });
+        for (const w of wants) if (w.rem >= 0.3 && A.dist[w.t.cell] < MAXC) ships.push({ from: null, to: w.t, g: w.mk, amt: w.rem * 0.7, path: trace(A.prev, w.t.cell) });
+      }
+      return ships;
+    }
+    const crossings = (p, f) => { for (let k = 0; k + 1 < p.length; k++) if (land[p[k]] !== land[p[k + 1]]) f(land[p[k]] ? p[k] : p[k + 1], land[p[k]], k); };
+    // first pass: ships may land anywhere; the busiest landing places become ports
+    let ships = flows();
+    const use = new Float32Array(n); for (const sh of ships) crossings(sh.path, c => use[c] += sh.amt);
+    const ports = [], maxPorts = Math.min(6, Math.max(2, Math.round(landCells.length / 500)));
+    const cand = []; const townAt = new Set(towns.map(t => t.cell));
+    for (let i = 0; i < n; i++) if (use[i] >= 0.8 && !reserved(...xy(i))) cand.push(i);
+    cand.sort((a, b) => use[b] - use[a] || a - b);
+    for (const c of cand) if (ports.length < maxPorts && ports.every(q => dist2(q, c) >= 6)) ports.push(c);
+    // second pass: ships use only the ports
+    portOK = new Set(ports); ships = flows();
+    const LT = new Float32Array(n), ST = new Float32Array(n), P = new Map(ports.map(c => [c, { cell: c, out: new Set(), in: new Set(), net: new Map(), amt: 0 }]));
+    for (const t of towns) { t.sends = []; t.gets = []; }
+    for (const sh of ships) {
+      let sea = false;
+      for (const c of sh.path) (land[c] ? LT : ST)[c] += sh.amt;
+      crossings(sh.path, (c, leaving) => { const pt = P.get(c); if (!pt) return; sea = true; pt.amt += sh.amt; const g = goodName(sh.g, sh.from || sh.to); pt.net.set(g, (pt.net.get(g) || 0) + (leaving ? sh.amt : -sh.amt)); });
+      sh.sea = sea || !sh.to || !sh.from;
+      if (sh.from) sh.from.sends.push({ to: sh.to, g: sh.g, amt: sh.amt, sea: sh.sea }); if (sh.to) sh.to.gets.push({ from: sh.from, g: sh.g, amt: sh.amt, sea: sh.sea });
+    }
+    for (const pt of P.values()) for (const [g, v] of pt.net) (v >= 0 ? pt.out : pt.in).add(g);   // each good by which way most of it goes
+    const nearTown = c => towns.reduce((a, t) => dist2(t.cell, c) < dist2(a.cell, c) ? t : a, towns[0]);
+    // ports: an anchor on the coast, and a road to it from the town it serves
+    const live = ports.filter(c => P.get(c).amt > 0);
+    if (o.roads) for (const c of live) {
+      const pt = P.get(c), town = nearTown(c); pt.town = town;
+      const bits = [pt.out.size ? `ships out ${list([...pt.out])}` : '', pt.in.size ? `brings in ${list([...pt.in])}` : ''].filter(Boolean);
+      // the anchor goes on the landing itself, or beside it when a town or a marker is there
+      const free = j => !mkCells.has(j) && !townAt.has(j) && !SETTLED.has(tid(j)) && !reserved(...xy(j));
+      const spot = free(c) ? c : ring(c, 1, 1).filter(j => land[j] && free(j) && ring(j, 1, 1).some(q => !W.land[q])).concat(ring(c, 1, 1).filter(j => !W.land[j] && free(j)))[0];
+      if (spot != null) addMk('anchor', spot, `Port of ${town.name}: ${bits.join('; ')}.`);
+      const best = ships.filter(sh => sh.path.includes(c)).sort((a, b) => b.amt - a.amt)[0];
+      if (best && town.cell !== c) { const k = best.path.indexOf(c), seg = best.from === town || dist2(best.path[0], c) < dist2(best.path[best.path.length - 1], c) ? best.path.slice(0, k + 1) : best.path.slice(k).reverse(); if (seg.every(q => land[q])) lay(seg, 'road', `Road down to the port of ${town.name}.`, [seg[0], c]); }
+    }
+    const busiest = live.slice().sort((a, b) => P.get(b).amt - P.get(a).amt)[0];
+    if (busiest != null) { W.harbour = busiest; harbour = busiest; }
+    W.ports = live;
+    // shipping lanes: the sea stretches between ports, with what they carry
+    const laneGoods = new Map(), abroad = new Set();
+    if (o.sea) {
+      let longest = null;
+      for (const sh of ships) if (sh.sea) {
+        let k = 0; const p = sh.path;
+        while (k < p.length) {
+          if (!(land[p[k]] && k + 1 < p.length && !land[p[k + 1]])) { k++; continue; }
+          let e = k + 1; while (e < p.length && !land[p[e]]) e++;
+          const seg = p.slice(k, Math.min(e + 1, p.length));
+          for (let q = 0; q + 1 < seg.length; q++) connect('sea', xy(seg[q]), xy(seg[q + 1]));
+          for (const q of seg) if (!land[q]) { if (!laneGoods.has(q)) laneGoods.set(q, new Set()); laneGoods.get(q).add(goodName(sh.g, sh.from || sh.to)); m.terr[q] = 0; if (!sh.to || !sh.from) abroad.add(q); }
+          routes.push({ type: 'sea', cells: seg, a: seg[0], b: land[seg[seg.length - 1]] ? seg[seg.length - 1] : -1 });
+          if (!longest || seg.length > longest.length) longest = seg;
+          k = e;
+        }
+      }
+      for (const [c, gs] of laneGoods) note(c, 'sea', `Shipping lane carrying ${list([...gs])}${abroad.has(c) ? ', to and from lands beyond the map' : ''}.`);
+      if (longest && longest.length > 6) { const b = longest[Math.floor(longest.length * 0.55)]; if (!land[b]) addMk('boat', b, 'A merchant ship under way.'); }
+    }
+    // trade roads: a big flow over land with no road gets one; busy trails become roads
+    if (o.roads) {
+      for (const sh of ships) if (sh.amt >= 2) {
+        const p = sh.path; let k = 0;
+        while (k < p.length) { if (!land[p[k]]) { k++; continue; } let e = k; while (e + 1 < p.length && land[p[e + 1]]) e++;
+          const seg = p.slice(k, e + 1);
+          if (seg.length > 1 && seg.length <= 40 && seg.some(q => !m.paths.road[q] && !m.paths.tunnel[q])) lay(seg, 'road', `Trade road: ${goodName(sh.g, sh.from || sh.to)} from ${sh.from ? sh.from.name : 'over the sea'} to ${sh.to ? sh.to.name : 'the port, bound overseas'}.`, [seg[0], seg[seg.length - 1]]);
+          k = e + 1; }
+      }
+      for (let i = 0; i < n; i++) if (m.paths.trail[i] && LT[i] >= 2) { m.paths.road[i] |= m.paths.trail[i]; m.paths.trail[i] = 0; note(i, 'road', 'Once a trail, made a road by the trade along it.'); }
+      for (let i = 0; i < n; i++) if (m.paths.trail[i] && m.paths.road[i]) { m.paths.road[i] |= m.paths.trail[i]; m.paths.trail[i] = 0; }
+    }
+    // markets: the towns the most goods pass through
+    const through = towns.map(t => [t, t.sends.reduce((a, s2) => a + s2.amt, 0) + t.gets.reduce((a, s2) => a + s2.amt, 0) + LT[t.cell]]);
+    through.sort((a, b) => b[1] - a[1] || a[0].k - b[0].k);
+    const markets = [];
+    for (const [t, v] of through) {
+      if (markets.length >= 3 || v < 5) break; if (t.kind === 'hamlet') continue;
+      const spot = ring(t.cell, 1, 1.5).filter(j => land[j] && !pathAt(j) && !mkCells.has(j) && !reserved(...xy(j)))[0];
+      if (spot == null) continue;
+      const goods = [...new Set([...t.sends.map(s2 => goodName(s2.g, t)), ...t.gets.map(s2 => goodName(s2.g, s2.from || t))])];
+      addMk('market', spot, `Market of ${t.name}, where ${list(goods.slice(0, 4))} change hands.`); markets.push(t.k); t.market = true;
+    }
+    const color = i => {
+      if (P.has(i) && P.get(i).amt > 0) return [255, 255, 255];
+      if (land[i]) { const v = LT[i]; if (!v) return LK[i] === 1 ? [30, 50, 80] : [34, 32, 30]; const k = Math.min(1, Math.log1p(v) / Math.log1p(40)); return [Math.round(80 + 175 * k), Math.round(50 + 110 * k), Math.round(30 + 20 * k)]; }
+      const v = ST[i]; if (!v) return [14, 20, 30]; const k = Math.min(1, Math.log1p(v) / Math.log1p(40)); return [Math.round(30 + 40 * k), Math.round(90 + 140 * k), Math.round(110 + 140 * k)];
+    };
+    return { ships: ships.map(({ path, ...sh }) => sh), LT, ST, ports: live.map(c => P.get(c)), markets, color };
+  }
+
   // railways carry goods: the most advanced realm that has lasted 600 years links its capital to
   // the places that produce the most: a mine's ore, a harbour's fish and cargo, the grain of the big
   // farm belts and the catch of fishing towns. Up to three lines, each joining the nearest track.
@@ -3092,13 +3250,13 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         if (mk.id === 'mine') goods.push([j, 4, 'ore from the mine']);
         else if (mk.id === 'windmill') goods.push([j, 2.5, 'grain from the farm belt']);
       }
-      if (W.harbour != null && held(W.harbour)) goods.push([W.harbour, 3, 'fish and cargo from the harbour']);
+      for (const pc of W.ports || (W.harbour != null ? [W.harbour] : [])) if (held(pc)) goods.push([pc, 3, W.ports ? `cargo from the port` : 'fish and cargo from the harbour']);
       // salt: the edge of the nearest salt flat in reach
       let salt = -1; for (let j = 0; j < n; j++) if (m.terr[j] === T('salt') && held(j) && (salt < 0 || reach[j] < reach[salt])) salt = j;
       if (salt >= 0) goods.push([salt, 3, 'salt from the flats']);
       // towns and cities: what each produces from the land around it, and cities as markets
       for (const [c, kind] of sites) {
-        if (!held(c) || c === nat.core || c === W.harbour) continue;
+        if (!held(c) || c === nat.core || c === W.harbour || (W.ports && W.ports.includes(c))) continue;
         let fields = 0, wood = 0, stone = 0;
         for (const j of ring(c, 1, 4)) { const t = m.terr[j]; if (t === T('crops')) fields++; else if (t === T('pines') || t === T('trees') || t === T('jungle')) wood++; else if (t === T('hills') || t === T('rocky') || t === T('mesa')) stone++; }
         const fish = W.distWater[c] <= 1, what = [];
@@ -3131,7 +3289,6 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
   // the economy (read-only: it changes nothing on the map). What every tile yields, which town's
   // lands it belongs to, and what each town makes more of than it needs (exports) or lacks
   // (imports), measured against the rest of the map. Deterministic: no random numbers.
-  W.econ = economy();
   function economy() {
     const G = ['grain', 'fish', 'timber', 'stone', 'ore', 'salt', 'lux'];
     const pot = Object.fromEntries(G.map(g => [g, new Float32Array(n)])), luxKind = new Int8Array(n).fill(-1);
@@ -3184,6 +3341,7 @@ function generate(o = genOpts, keepSeed = climate.lockSeed) {
         const food = g === 'grain' ? (t.make.grain + t.make.fish) / t.size / Math.max(1e-9, rate.grain + rate.fish) : r;
         if (r >= 2 && t.make[g] >= 0.8) t.exports.push([g, r]);
         else if (t.need[g] > 0 && rate[g] > 0 && (g === 'grain' ? food : r) / t.need[g] < 0.5) t.imports.push([g, t.need[g] / Math.max(0.05, g === 'grain' ? food : r)]);
+        else if (t.need[g] > 0 && !(rate[g] > 0)) t.imports.push([g, t.need[g] * 10]);   // nobody on the map makes it
       }
       t.exports.sort((a, b) => b[1] - a[1]); t.imports.sort((a, b) => b[1] - a[1]);
       t.exports = t.exports.slice(0, 3).map(([g]) => g); t.imports = t.imports.slice(0, 3).map(([g]) => g);
@@ -3346,6 +3504,12 @@ function queryHtml(x, y) {
       T2.push(`${t.cell === i ? 'This is' : 'Part of the lands of'} <b>${esc(t.name)}</b>, a ${t.kind} of about ${ppl(t.pop)} people.`);
       T2.push(t.exports.length ? `${esc(t.name)} makes more ${list(t.exports.map(lux))} than it needs, and trades it away.` : `${esc(t.name)} makes about what it needs, with nothing much to spare.`);
       if (t.imports.length) T2.push(`It lacks ${list(t.imports.map(lux).map(nameOf))}, and must bring ${t.imports.length > 1 ? 'them' : 'it'} in.`);
+      // what goes where: each good with the places it goes to (or comes from), biggest first
+      const deals = (arr, key) => { const by = new Map(); for (const d of arr.slice().sort((a, b) => b.amt - a.amt)) { const g = d.g === 'lux' ? (key === 'to' || !d[key] ? t.lux : d[key].lux) : d.g; if (!by.has(g)) by.set(g, new Map()); const who = d[key] ? esc(d[key].name) + (d.sea ? ' by sea' : '') : 'lands beyond the map'; by.get(g).set(who, 1); }
+        return [...by].slice(0, 3).map(([g, ws]) => `${g} ${key === 'to' ? 'to' : 'from'} ${list([...ws.keys()].slice(0, 3))}`); };
+      if (W.trade && t.sends && t.sends.length) T2.push(`Sends ${deals(t.sends, 'to').join('; ')}.`);
+      if (W.trade && t.gets && t.gets.length) T2.push(`Gets ${deals(t.gets, 'from').join('; ')}.`);
+      if (t.market) T2.push(`Goods from all over change hands in its market.`);
     } else if (W.land[i]) T2.push('No town works this land.');
     sec('Trade', T2);
   }
