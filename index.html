@@ -851,10 +851,25 @@ HAUNT</textarea>
       }
       return d;
     }
-    // first landing: the most habitable stretch of coast
-    let seed = -1;
-    for (let i = 0; i < n; i++) if (dry(i) && w.distWater[i] === 1 && (seed < 0 || H[i] > H[seed])) seed = i;
-    if (seed < 0) for (let i = 0; i < n; i++) if (dry(i) && (seed < 0 || H[i] > H[seed])) seed = i;
+    // landmasses: each island gets a landing place, its most habitable stretch of coast. People walk
+    // between land cells only, so they reach another island by boat: when the spreading front gets to
+    // an island's landing (sea crossings cost civSea per shallow cell; open ocean can't be crossed),
+    // a party lands there. The first landing is on the landmass with the most good land, so a tiny
+    // islet off the coast can't strand everyone.
+    const mass = new Int32Array(n).fill(-1), masses = [];
+    for (let i = 0; i < n; i++) {
+      if (mass[i] >= 0 || !dry(i)) continue;
+      const id = masses.length, cells = [i]; mass[i] = id; let good = 0, land = -1, inland = -1;
+      for (let h = 0; h < cells.length; h++) {
+        const c = cells[h], x = c % cols, y = (c / cols) | 0; good += H[c];
+        if (w.distWater[c] === 1 && (land < 0 || H[c] > H[land])) land = c;
+        if (inland < 0 || H[c] > H[inland]) inland = c;
+        for (const [dx, dy] of D4) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= cols || Y >= rows) continue; const j = Y * cols + X; if (mass[j] < 0 && dry(j)) { mass[j] = id; cells.push(j); } }
+      }
+      masses.push({ good, landing: land >= 0 ? land : inland, landed: false });
+    }
+    let seed = -1, bestGood = -1;
+    for (const ms of masses) if (ms.good > bestGood) { bestGood = ms.good; seed = ms.landing; }
     const A = seed >= 0 ? costFrom(seed) : new Float64Array(n).fill(Infinity);
     let aMax = 0; for (let i = 0; i < n; i++) if (dry(i) && A[i] < Infinity && A[i] > aMax) aMax = A[i];
     // region-to-region travel cost, for connectivity
@@ -865,7 +880,9 @@ HAUNT</textarea>
     const P = new Float64Array(n), owner = new Int16Array(n).fill(-1), tech = new Float64Array(regs.length);
     const nations = [], ages = Math.round(s.civAges);
     const emergePop = s.civEmerge * 1000, annexNeed = emergePop * 0.06;
-    if (seed >= 0) P[seed] = 200;
+    if (seed >= 0) { P[seed] = 200; masses[mass[seed]].landed = true; }
+    // boat landings on islands the front has reached, and still empty
+    const landBoats = front => { for (const ms of masses) if (!ms.landed && A[ms.landing] <= front) { ms.landed = true; if (H[ms.landing] > 0) P[ms.landing] += 50; } };
     const techOf = i => { const o2 = owner[i]; if (o2 >= 0) return nations[o2].tech; return region[i] >= 0 ? tech[region[i]] : 0; };
     const dist = (a, b) => Math.hypot(a % cols - b % cols, ((a / cols) | 0) - ((b / cols) | 0));
     // growth + migration for one tick: capacity K = H·area·kBase·(1 + tech), logistic growth,
@@ -875,7 +892,9 @@ HAUNT</textarea>
       for (let i = 0; i < n; i++) {
         if (P[i] <= 0) continue;
         const k = H[i] * area * kBase * (1 + techOf(i));
-        dP[i] += k > 0 ? rate * P[i] * (1 - P[i] / k) : -0.3 * P[i];
+        // overcrowding shrinks a cell by at most 30% a tick, so migrants dwindle on poor land instead of
+        // vanishing in one step; marginal land slows the spread rather than walling it off
+        dP[i] += Math.max(-0.3 * P[i], k > 0 ? rate * P[i] * (1 - P[i] / k) : -0.3 * P[i]);
         const crowd = k > 0 ? P[i] / k : 2, x = i % cols, y = (i / cols) | 0;
         let out = 0; const flows = [];
         for (const [dx, dy] of D4) {
@@ -892,10 +911,11 @@ HAUNT</textarea>
     // Migration era (spec §7): foragers spread from the landing over ~60,000 years in 500-year steps,
     // at hunter-gatherer density; land far from the landing is reached late and stays thinly peopled
     const MIG = 120;
-    for (let t = 0; t < MIG; t++) grow(2, 0.3, aMax * (t + 1) / (MIG * 0.8));
+    for (let t = 0; t < MIG; t++) { const front = aMax * (t + 1) / (MIG * 0.8); landBoats(front); grow(2, 0.3, front); }
     // Agricultural era onward: 50-year ticks, farming density, tech and nations
     for (let t = 0; t < ages; t++) {
       const front = Infinity;
+      if (t === 0) landBoats(front);
       grow(KBASE, GROW, front);
       // tech per region: population and contact (gravity connectivity)
       const rp = regs.map(r => r.cells.reduce((a, c) => a + P[c], 0));
